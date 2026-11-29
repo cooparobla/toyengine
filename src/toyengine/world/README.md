@@ -921,14 +921,18 @@ by layer / slope / height, streamed around the camera, re-scattered where the te
 
 ## Not here yet
 
-Editing a column that has a roof over it. The geometry is here: a column carries a solid span
-over its head (`TileCell`'s `Roofed` pair, and a list in the `SpanIndex`/`Spans` planes for a
-column with more than one), `mesh_chunk_styled()` draws its hillside, its sides and its
-underside, `build_chunk_water()` takes a `WaterBand` so the air under a roof can hold its own
-water, and `ground_under()`/`raycast_columns()` answer per span. What the BRUSHES still do is
-write one height per column (`tile_raise`, `tile_set_height`, `tile_smooth`, `tile_water`), so
-lowering a roofed column silently eats the space under it -- that needs a UI answer ("floor or
-roof?") before it needs code. Lighting an enclosed space is also open: `ambient_intensity` and
+Editing a column that has a roof over it **through the editor's brushes, and with an undo**.
+The edit itself is here: `tile_raise_surface()` (tile_edit.h) moves the one surface of each
+column that lies at a given height -- a floor, a ceiling, or the hillside over an enclosed
+space -- and maintains every invariant the mesher and the two water builds rest on, breaking
+through deliberately where an edit asks to (a lid milled away opens the space under it and
+lifts its water onto the column; a floor raised into its ceiling closes the space). What is
+still missing is the two things that would let the EDITOR use it. Its brushes
+(`tile_raise`, `tile_set_height`, `tile_smooth`, `tile_water`) write one height per column, so
+on a roofed column they move the floor and can eat the space over it; and `TerraData::capture()`
+/ `restore()` copy the tile plane only, so a span edit cannot be rolled back by the editor's
+snapshot at all. A runtime tool needs neither -- planetoy drives this one from the mouse -- but
+a brush without an undo is not a brush. Lighting an enclosed space is also open: `ambient_intensity` and
 `sky_ground` reach every pixel, so an interior is lit as if it were outdoors until a local
 `Volume` or an occlusion term says otherwise. `mesh_chunk_tilted()` (`height_fine_tilt`) has no
 span concept and renders a roofed column's floor alone. Waterfalls

@@ -850,6 +850,8 @@ private:
         double lane_clearance = 0.0;
         double rotation_jitter = 0.0;/**< @brief Radians of yaw wobble; already unit-free. */
         int infill_attempts = 0;     /**< @brief Rejection draws before infill gives up. */
+        /** @brief Grid pitch plots snap to, in grid units; 0 leaves the layout organic. */
+        double grid_align = 0.0;
     };
 
     /** @brief Builds the grid-space `Layout` for a configuration. */
@@ -866,6 +868,7 @@ private:
                               + meters_to_grid(config, towns.street_clearance_m);
         layout.rotation_jitter = towns.rotation_jitter;
         layout.infill_attempts = towns.infill_attempts;
+        layout.grid_align = meters_to_grid(config, towns.grid_align_m);
         return layout;
     }
 
@@ -934,6 +937,7 @@ private:
                             + offset_jitter(rng),
                         street.from.y + along_y * t + across_y * side * offset
                             + offset_jitter(rng)};
+                    snap_to_grid_(candidate, layout);
 
                     if (can_place_(polygon, buildings, keep_out, plaza, candidate)) {
                         buildings.push_back(candidate);
@@ -992,6 +996,7 @@ private:
             candidate.rotation = streets.empty()
                                      ? pick_yaw(rng)
                                      : nearest_bearing_(streets, candidate.point) + yaw_jitter(rng);
+            snap_to_grid_(candidate, layout);
 
             if (can_place_(polygon, buildings, keep_out, plaza, candidate)) {
                 buildings.push_back(candidate);
@@ -1046,6 +1051,28 @@ private:
             }
         }
         return true;
+    }
+
+    /**
+     * @brief Puts a plot on the layout grid, if the config asked for one.
+     *
+     * Centre to the nearest grid intersection, yaw to the nearest right angle. A no-op at the
+     * default, which is what keeps every existing world byte for byte what it was.
+     *
+     * Applied before `can_place_()` rather than after, so a snapped plot is tested where it will
+     * actually stand: snapping afterwards would move a plot that had already been proved clear
+     * onto its neighbour.
+     *
+     * @param building The candidate, moved in place.
+     * @param layout   The grid-space layout; `grid_align` is the pitch.
+     */
+    void snap_to_grid_(MapBuilding& building, const Layout& layout) const {
+        if (layout.grid_align <= 0.0) return;
+        const double pitch = layout.grid_align;
+        building.point.x = std::round(building.point.x / pitch) * pitch;
+        building.point.y = std::round(building.point.y / pitch) * pitch;
+        const double quarter = k_two_pi * 0.25;
+        building.rotation = std::round(building.rotation / quarter) * quarter;
     }
 
     /**

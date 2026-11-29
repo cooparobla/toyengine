@@ -760,6 +760,23 @@ struct TownConfig {
     double street_offset_m = 8.0;
     /** @brief Spacing along a street between successive plots. */
     double street_spacing_m = 14.0;
+    /**
+     * @brief Snap every plot centre and yaw to a grid of this pitch, in metres. 0 disables it.
+     *
+     * Off by default, so a settlement keeps the organic layout the rest of these keys describe.
+     *
+     * A consumer that builds its world out of a LATTICE wants the opposite: a plot whose edges
+     * run with the lattice covers whole cells of it, and one that does not leaves a fringe of
+     * part-covered cells along every wall. Set this to the pitch of that lattice and plots line
+     * up with it -- centres on the grid, yaws to right angles -- which is what lets such a
+     * consumer level the ground under a building exactly.
+     *
+     * Snapping happens in the layout frame, which on a sphere is the tangent plane the
+     * settlement was laid out in (`SphereFrame`). A consumer whose lattice is in some other
+     * frame still has its own final alignment to do; this makes the layout regular, not
+     * magically aligned to a frame mapcoopa cannot see.
+     */
+    double grid_align_m = 0.0;
     /** @brief Random offset applied to a street-front plot, on both axes. */
     double position_jitter_m = 1.5;
     /** @brief Radians of yaw wobble about a street's bearing. */
@@ -841,6 +858,29 @@ struct RegionConfig {
  * rather than pixel counts.
  */
 struct RoadConfig {
+    /**
+     * @brief Whether a consumer baking tiles should lay the roadway into the ground.
+     *
+     * Off, so a world that has roads in its graph does not silently get them in its tiles. The
+     * network is map data a consumer may use for anything -- drawing a ribbon, routing a caravan,
+     * scoring a town site -- and writing it into the baked surface is a separate decision with a
+     * separate cost: it changes the ground, which means it changes every measurement taken over
+     * that ground. A consumer that wants roadway in its tiles asks for it.
+     *
+     * `RoadField` answers per point either way; this is the key a *baker* reads.
+     */
+    bool enable_roadbeds = false;
+    /**
+     * @brief How far below the ground around it a baked roadway sits, in metres.
+     *
+     * A road that is merely a different colour reads as paint. A road worn a little into the
+     * ground reads as a road: it catches shadow along its edges, and it stays legible where it
+     * crosses a slope. Small on purpose -- a hollow way, not a cutting.
+     *
+     * Zero, so a consumer that only wants the surface repainted gets exactly that. Only read
+     * when `enable_roadbeds` is set.
+     */
+    double roadbed_sink_m = 0.0;
     /** @brief Anchors the network is routed between; clamped to the land available. */
     int hub_count = 32;
     /**

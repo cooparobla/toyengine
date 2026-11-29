@@ -245,6 +245,35 @@ bool TerrainComponent::raise_at(const glm::vec3& world, int radius_tiles, int de
     return !raise_tiles(rect, delta).empty();
 }
 
+IRect TerrainComponent::raise_tile_surface(const IRect& rect, float height_steps, TileSurface surface,
+                                           int delta) {
+    if (field.empty()) return IRect{};
+    sync_field();
+    // settle off: the open sheet is queued like every other gameplay edit, so a hole dug beside
+    // the sea floods over frames rather than in one.
+    const IRect changed = tile_raise_surface(field, rect, height_steps, surface, delta,
+                                             /*settle=*/false, topology.get());
+    queue_settle_(changed);
+    return changed;
+}
+
+bool TerrainComponent::raise_surface_at(const TileHit& hit, int radius_tiles, int delta) {
+    const TerraData* d = field.data();
+    if (d == nullptr || d->empty()) return false;
+    if (hit.tile.x < 0 || hit.tile.y < 0 || hit.tile.x >= d->geometry().tiles_x ||
+        hit.tile.y >= d->geometry().tiles_y) {
+        return false;
+    }
+    const int r = std::max(0, radius_tiles);
+    IRect rect{hit.tile.x - r, hit.tile.y - r, hit.tile.x + r + 1, hit.tile.y + r + 1};
+    // A brush straddling a boundary in the stored grid would run off into columns that are
+    // nowhere near it in the world; the layout clips it back.
+    if (topology != nullptr) rect = topology->clip_brush(params, rect, hit.tile);
+    const float height = tile_hit_height(*d, hit);
+    const TileSurface surface = hit.ceiling ? TileSurface::Ceiling : TileSurface::Floor;
+    return !raise_tile_surface(rect, height, surface, delta).empty();
+}
+
 bool TerrainComponent::tile_outline(const IRect& rect, std::array<glm::vec3, 4>& corners, float lift) const {
     if (field.empty()) return false;
     const int tiles_x = field.geometry().tiles_x, tiles_y = field.geometry().tiles_y;

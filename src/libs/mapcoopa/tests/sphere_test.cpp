@@ -186,3 +186,159 @@ COOPA_TEST(a_globe_renders_without_a_seam) {
     }
     ASSERT_TRUE(agree * 10 >= image.height * 8);
 }
+
+namespace {
+
+/**
+ * @brief planetoy's shipped globe, settled: `planet_demo`'s own map keys plus the town and road
+ *        block a high civilization index asks for.
+ *
+ * The numbers come from `toy::planet::apply_civilization()` at an index of 0.85, restated here
+ * because that function lives in the consumer and this library may not depend on it. They are not
+ * the thing under test -- the sphere code paths in `PassRoads` and `PassTowns` are -- but asking
+ * at the shipped scale is what makes a failure here mean something to the scene.
+ */
+MapConfig settled_globe() {
+    MapConfig c = world_config(315546511);
+    c.topology = MapTopology::Sphere;
+    c.grid_size = 40;
+    c.shape.shape = MapShape::Archipelago;
+    c.sea_level = 0.45;
+    c.enable_roads = true;
+    c.enable_towns = true;
+    c.enable_regions = true;
+    c.towns.town_count = 15;
+    c.towns.min_spacing_m = 333.0;
+    c.towns.capital_count = 2;
+    c.towns.town_tier_count = 7;
+    c.towns.buildings_per_town = 79;
+    c.roads.hub_count = 36;
+    c.roads.hub_min_spacing_m = 333.0;
+    c.roads.highway_traffic_share = 0.337;
+    c.roads.road_traffic_share = 0.168;
+    return derived_config(c);
+}
+
+/** @brief How far off the shell a point sits, in grid units. A globe's output must be on it. */
+double off_shell(const MapGraph& graph, const MapPoint& p) {
+    const double r = std::sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+    return std::abs(r - graph.sphere_radius);
+}
+
+} // namespace
+
+COOPA_TEST(a_globe_has_roads_on_its_shell) {
+    const MapConfig config = settled_globe();
+    MapGenerator generator(config, maps_logger());
+    generator.generate();
+    const MapGraph& graph = generator.graph();
+
+    ASSERT_TRUE(graph.is_sphere());
+    ASSERT_TRUE(!graph.roads.empty());
+
+    // Chaikin corner-cutting puts a smoothed point on the CHORD, inside the globe, so the pass
+    // has to push every one back out (`pass_roads.h`'s on_surface() call). Without that a road
+    // sinks under the ground by up to the sagitta of its own corner, which on a 1,024-tile face
+    // is metres -- and the bake would sample the wrong cell for the tiles underneath it.
+    double worst = 0.0;
+    std::size_t points = 0;
+    int per_class[k_road_class_count] = {0, 0, 0, 0};
+    for (const MapRoad& road : graph.roads) {
+        ASSERT_TRUE(road.points.size() >= 2);
+        ++per_class[static_cast<std::size_t>(road.road_class)];
+        for (const MapPoint& p : road.points) {
+            worst = std::max(worst, off_shell(graph, p));
+            ++points;
+        }
+        // A run is a maximal chain of ONE class, which is what lets a consumer stroke it as a
+        // single polyline and give every tile under it the same width.
+        for (const EdgeId id : road.edges) {
+            ASSERT_TRUE(graph.edges[static_cast<std::size_t>(id)].road_class == road.road_class);
+        }
+    }
+    ASSERT_TRUE(worst < 1.0e-6);
+
+    // The per-edge predicate and the class must agree, or a consumer that tests one and reads
+    // the other paints roadway where there is none.
+    std::size_t road_edges = 0, bridges = 0;
+    for (const MapEdge& edge : graph.edges) {
+        ASSERT_TRUE(edge.road == (edge.road_class != RoadClass::None));
+        if (!edge.road) continue;
+        ++road_edges;
+        if (!edge.bridge) continue;
+        ++bridges;
+        // A bridge is exactly a road edge whose dual Voronoi edge carries a river. Pinned here
+        // because the bake's rule for leaving a wet column alone depends on it.
+        ASSERT_TRUE(edge.river > 0 || edge.d0 == k_invalid_id || edge.d1 == k_invalid_id);
+    }
+    ASSERT_TRUE(road_edges > 8);
+
+    maps_logger().info("globe roads: " + std::to_string(graph.roads.size()) + " runs over " +
+                       std::to_string(road_edges) + " edges (" + std::to_string(bridges) +
+                       " bridged), " + std::to_string(points) + " points; trail " +
+                       std::to_string(per_class[1]) + ", road " + std::to_string(per_class[2]) +
+                       ", highway " + std::to_string(per_class[3]));
+}
+
+COOPA_TEST(a_globe_is_settled) {
+    const MapConfig config = settled_globe();
+    MapGenerator generator(config, maps_logger());
+    generator.generate();
+    const MapGraph& graph = generator.graph();
+
+    ASSERT_TRUE(!graph.towns.empty());
+
+    const double min_side = meters_to_grid(config, config.towns.building_size_min_m);
+    const double max_side = meters_to_grid(config, config.towns.building_size_max_m);
+
+    std::vector<int> owner(graph.centers.size(), -1);
+    std::size_t buildings = 0, civic = 0, with_plaza = 0, with_streets = 0;
+    int tiers[3] = {0, 0, 0};
+    long long population = 0;
+    double worst = 0.0;
+
+    for (const MapTown& town : graph.towns) {
+        ASSERT_TRUE(!town.cells.empty() && town.cells.front() == town.center);
+        // Disjoint: a cell belongs to at most one settlement, or two towns build on top of
+        // each other and the footprints overlap across the seam between them.
+        for (const CenterId id : town.cells) {
+            ASSERT_TRUE(owner[static_cast<std::size_t>(id)] < 0);
+            owner[static_cast<std::size_t>(id)] = static_cast<int>(town.center);
+        }
+        ASSERT_TRUE(!town.name.empty());
+        ASSERT_TRUE(town.region != k_invalid_id);
+        ASSERT_TRUE(off_shell(graph, town.point) < 1.0e-6);
+        ++tiers[static_cast<std::size_t>(town.tier)];
+        population += town.population;
+        if (town.plaza.radius > 0.0) ++with_plaza;
+        if (!town.streets.empty()) ++with_streets;
+
+        // `PassTowns` lays a settlement out in a tangent plane and lifts it back, so this is
+        // what pins that the lift happened: a footprint left in the plane would sit inside the
+        // globe by the cap's sagitta, and the boxes a consumer stands on them would be buried.
+        ASSERT_TRUE(town.households == static_cast<int>(town.buildings.size()));
+        for (const MapBuilding& b : town.buildings) {
+            worst = std::max(worst, off_shell(graph, b.point));
+            ASSERT_TRUE(b.width >= min_side * 0.5 && b.width <= max_side * 1.5);
+            ASSERT_TRUE(b.height >= min_side * 0.5 && b.height <= max_side * 1.5);
+            ++buildings;
+            if (is_civic_role(b.role)) ++civic;
+        }
+        for (const MapStreet& s : town.streets) {
+            ASSERT_TRUE(off_shell(graph, s.from) < 1.0e-6);
+            ASSERT_TRUE(off_shell(graph, s.to) < 1.0e-6);
+        }
+    }
+    ASSERT_TRUE(worst < 1.0e-6);
+    ASSERT_TRUE(buildings > 0);
+    ASSERT_TRUE(civic > 0);
+    ASSERT_TRUE(population > 0);
+
+    maps_logger().info(
+        "globe settled: " + std::to_string(graph.towns.size()) + " settlements (" +
+        std::to_string(tiers[0]) + " capital, " + std::to_string(tiers[1]) + " town, " +
+        std::to_string(tiers[2]) + " village), " + std::to_string(buildings) + " buildings (" +
+        std::to_string(civic) + " civic), population " + std::to_string(population) + "; " +
+        std::to_string(with_plaza) + " with a square, " + std::to_string(with_streets) +
+        " with streets");
+}

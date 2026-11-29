@@ -310,6 +310,18 @@ struct TileHit {
     glm::vec3  point{0.0f};
     glm::vec3  normal{0.0f, 0.0f, 1.0f};
     float      t = 0.0f;
+    /**
+     * @brief Which solid span of the column the face belongs to: 0 the ground, 1.. the roofs
+     *        bottom-up.
+     *
+     * The numbering `GroundLevel::span` uses, so a hit and a query agree about which span they
+     * mean -- which is what lets an edit move the surface that was PICKED rather than infer one
+     * from a height. A march that knows nothing about spans leaves it 0, which is the ground.
+     */
+    int        span = 0;
+    /** @brief Whether the face is that span's UNDERSIDE -- a ceiling rather than something to
+     *         stand on. Always false for the ground, which has no underside. */
+    bool       ceiling = false;
 };
 
 /**

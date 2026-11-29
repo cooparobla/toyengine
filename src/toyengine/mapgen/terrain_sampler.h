@@ -51,6 +51,7 @@
 #include <coopa/maps/map_data.h>
 #include <coopa/maps/noise.h>
 #include <coopa/maps/cave_field.h>
+#include <coopa/maps/road_field.h>
 #include <coopa/maps/water_field.h>
 
 #include <toyengine/mapgen/world_bake.h>
@@ -115,6 +116,22 @@ public:
         // it measures its mouths against the surface anyone can SEE -- detail and river cut
         // applied -- which is the same surface the generator clamped every ceiling under.
         caves_ = std::make_unique<coopa::maps::CaveField>(graph_, config_, detail_, channels_);
+
+        // The roadway, and which cells a settlement covers. Only when the config asks for them
+        // in the tiles: a graph with roads in it is not by itself a reason to move the ground or
+        // repaint it, and every measurement taken over a baked world would change if it were.
+        if (config_.roads.enable_roadbeds) {
+            roads_ = std::make_unique<coopa::maps::RoadField>(graph_, config_);
+            if (!graph_.towns.empty()) {
+                town_cells_.assign(graph_.centers.size(), false);
+                for (const coopa::maps::MapTown& town : graph_.towns) {
+                    for (const coopa::maps::CenterId id : town.cells) {
+                        const std::size_t index = static_cast<std::size_t>(id);
+                        if (index < town_cells_.size()) town_cells_[index] = true;
+                    }
+                }
+            }
+        }
 
         build_site_index_();
         built_ = !graph_.centers.empty();
@@ -428,13 +445,80 @@ private:
         }
         r.set_top_kind(top);
         r.set_side_kind(side_kind_for(top));
+        if (!town_cells_.empty()) {
+            const std::size_t index = static_cast<std::size_t>(cell.index);
+            if (index < town_cells_.size() && town_cells_[index]) r.set(TileCell::Town, true);
+        }
         // Last, because it rewrites the column it is given: a roof keeps the surface kinds the
         // ground just chose, and the ground becomes the floor of the span under it.
         if (caves_ && !caves_->empty()) {
             const coopa::maps::CaveSample cave = caves_->at(cell, p);
             if (cave.inside()) apply_cave_(r, cave, spans_out);
         }
+        apply_roadway_(r, cell, p);
         return r;
+    }
+
+    /**
+     * @brief Lays the roadway into a column, where there is one and where it belongs.
+     *
+     * After the cave, and declining any column the cave touched, which is the one ordering that
+     * holds up. A cave rewrites the column it is given -- its own rock becomes both the ground's
+     * and the roof's surface -- so a roadway written before it is silently replaced, leaving a
+     * column flagged as road and surfaced as stone. And the columns in question are cave MOUTHS:
+     * an opening in the hillside is not a thing a road is paved across. A crossing leaves a short
+     * gap in the carriageway, which is what a road does at the mouth of a cave.
+     *
+     * Water is declined for a different reason. A road over water is on a bridge -- a structure
+     * above the channel, not a surface laid in it -- and the water the map guaranteed a banked
+     * surface for has to stay water.
+     */
+    void apply_roadway_(TileCell& r, const coopa::maps::MapCenter& cell,
+                        const coopa::maps::MapPoint& p) const {
+        if (!roads_ || roads_->empty()) return;
+        if (r.water_kind != static_cast<std::uint8_t>(WaterKind::None)) return;
+        if (r.roofed() || r.has(TileCell::Spilled)) return;
+        const coopa::maps::RoadSample road = roads_->at(cell, p);
+        if (!road.on_road() || road.bridge) return;
+        r.set(TileCell::Road, true);
+        r.set_top_kind(TileKind::Road);
+        r.set_side_kind(side_kind_for(TileKind::Road));
+
+        // Worn a little into the ground. A roadway that only changes colour reads as paint;
+        // sunk a fraction of a step it catches shadow along its edges and stays legible where
+        // it crosses a slope. Kept above zero so a road on flat ground at the waterline cannot
+        // be sunk under it -- `settle_water_rounding()` runs after the walk and would have to
+        // undo it, which is a fight between two passes rather than a result.
+        const std::int32_t sink = road_sink_fine_();
+        if (sink > 0) set_ground_fine_(r, std::max(0, r.ground_fine() - sink));
+    }
+
+    /**
+     * @brief `RoadConfig::roadbed_sink_m` as whole sub-steps of this terrain's own quantum.
+     *
+     * Computed per call rather than cached because it is a handful of multiplies and the branch
+     * above has already decided the column is roadway -- which is a few thousand tiles out of
+     * millions.
+     */
+    std::int32_t road_sink_fine_() const {
+        const double metres = config_.roads.roadbed_sink_m;
+        if (!(metres > 0.0) || params_.height_step <= 0.0f) return 0;
+        const double in_steps = coopa::maps::meters_to_height(config_, metres) *
+                                static_cast<double>(params_.height_scale) /
+                                static_cast<double>(params_.height_step);
+        // Quantised to the terrain's OWN vertical quantum, with a floor of one of them.
+        //
+        // The floor is the whole point. A terrain cut into sub-steps can sink a road a third of
+        // a step and show it; a plain voxel terrain (`height_fine` 1) cannot represent that at
+        // all -- the mesher ignores the sub-step entirely -- so the same request would round to
+        // nothing and the roadway would be flat paint. Rounding UP to one quantum means a road
+        // is always at least visibly worn into the ground, whichever style the terrain is in.
+        const std::int32_t cuts = std::max(1, world::sub_steps_for(params_.height_fine));
+        const std::int32_t quantum = std::max(1, world::k_sub_steps / cuts);
+        const std::int32_t wanted = static_cast<std::int32_t>(
+            std::lround(in_steps * static_cast<double>(world::k_sub_steps)));
+        const std::int32_t snapped = (wanted / quantum) * quantum;
+        return std::max(quantum, snapped);
     }
 
     /**
@@ -924,6 +1008,22 @@ private:
     std::unique_ptr<coopa::maps::WaterField> water_;
     std::unique_ptr<coopa::maps::BiomeField> biomes_; /**< Borrows graph_, detail_, channels_. */
     std::unique_ptr<coopa::maps::CaveField> caves_;   /**< Borrows graph_, detail_, channels_. */
+    /**
+     * @brief The roadway, when the config asked for it in the tiles. Null otherwise.
+     *
+     * Behind `RoadConfig::enable_roadbeds` rather than `enable_roads`, because having a network
+     * in the graph and laying it into the baked ground are separate decisions -- see that key.
+     */
+    std::unique_ptr<coopa::maps::RoadField> roads_;   /**< Borrows graph_. */
+    /**
+     * @brief Which cells a settlement covers, indexed by cell, or empty when none do.
+     *
+     * One bit per cell rather than a search through `MapGraph::towns` per sample: a settlement's
+     * claimed cells are disjoint and fixed at generation, and a bake asks this question once per
+     * tile. Built with `roads_` and under the same key, since both are "the people are in the
+     * tiles now".
+     */
+    std::vector<bool> town_cells_;
 
     std::vector<std::vector<std::int32_t>> buckets_;  /**< Site indices, bucketed by position. */
     double       origin_x_ = 0.0;

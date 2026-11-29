@@ -245,6 +245,7 @@ inline fkyaml::node config_to_node(const MapConfig& config) {
     towns["town_density"] = config.towns.town_density;
     towns["street_offset_m"] = config.towns.street_offset_m;
     towns["street_spacing_m"] = config.towns.street_spacing_m;
+    towns["grid_align_m"] = config.towns.grid_align_m;
     towns["position_jitter_m"] = config.towns.position_jitter_m;
     towns["rotation_jitter"] = config.towns.rotation_jitter;
     towns["infill_attempts"] = config.towns.infill_attempts;
@@ -290,6 +291,8 @@ inline fkyaml::node config_to_node(const MapConfig& config) {
     passes["enable_noisy_edges"] = config.enable_noisy_edges;
 
     fkyaml::node roads = fkyaml::node::mapping();
+    roads["enable_roadbeds"] = config.roads.enable_roadbeds;
+    roads["roadbed_sink_m"] = config.roads.roadbed_sink_m;
     roads["hub_count"] = config.roads.hub_count;
     roads["hub_min_spacing_m"] = config.roads.hub_min_spacing_m;
     roads["slope_cost"] = config.roads.slope_cost;
@@ -769,6 +772,10 @@ inline void apply_config_node(const fkyaml::node& node, MapConfig& config) {
     if (node.contains("roads")) {
         const fkyaml::node& roads = node.at("roads");
         RoadConfig& target = config.roads;
+        target.enable_roadbeds =
+            detail::read_or(roads, "enable_roadbeds", target.enable_roadbeds);
+        target.roadbed_sink_m =
+            detail::read_or(roads, "roadbed_sink_m", target.roadbed_sink_m);
         target.hub_count = detail::read_or(roads, "hub_count", target.hub_count);
         target.hub_min_spacing_m = detail::read_or(roads, "hub_min_spacing_m", target.hub_min_spacing_m);
         target.slope_cost = detail::read_or(roads, "slope_cost", target.slope_cost);
@@ -859,6 +866,7 @@ inline void apply_config_node(const fkyaml::node& node, MapConfig& config) {
             detail::read_or(towns, "town_density", config.towns.town_density);
         config.towns.street_offset_m = detail::read_or(towns, "street_offset_m", config.towns.street_offset_m);
         config.towns.street_spacing_m = detail::read_or(towns, "street_spacing_m", config.towns.street_spacing_m);
+        config.towns.grid_align_m = detail::read_or(towns, "grid_align_m", config.towns.grid_align_m);
         config.towns.position_jitter_m = detail::read_or(towns, "position_jitter_m", config.towns.position_jitter_m);
         config.towns.rotation_jitter = detail::read_or(towns, "rotation_jitter", config.towns.rotation_jitter);
         config.towns.infill_attempts = detail::read_or(towns, "infill_attempts", config.towns.infill_attempts);

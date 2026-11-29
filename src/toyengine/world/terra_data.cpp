@@ -678,6 +678,8 @@ bool TerraData::raycast_columns(const glm::vec3& origin, const glm::vec3& dir, f
             hit.t = t_enter;
             hit.point = origin + dir * t_enter;
             hit.normal = first ? glm::vec3(0.0f, 0.0f, 1.0f) : entry_normal;
+            hit.span = 0;
+            hit.ceiling = false;
             return true;
         }
         // Every solid span of this column, not the ground alone. A column with a roof over it is
@@ -692,12 +694,16 @@ bool TerraData::raycast_columns(const glm::vec3& origin, const glm::vec3& dir, f
             const std::size_t n = roof_count > 0 ? roof_count : 1;
             float best_t = std::numeric_limits<float>::infinity();
             glm::vec3 best_n(0.0f);
+            int best_span = 0;
+            bool best_ceiling = false;
             for (std::size_t i = 0; i < n; ++i) {
                 const float under = static_cast<float>(list[i].under) * height_step;
                 const float over = static_cast<float>(list[i].top) * height_step;
                 if (z_enter >= under && z_enter <= over) {   // started inside the rock
                     best_t = t_enter;
                     best_n = first ? glm::vec3(0.0f, 0.0f, 1.0f) : entry_normal;
+                    best_span = static_cast<int>(i) + 1;
+                    best_ceiling = false;
                     break;
                 }
                 // The face the ray reaches first: a roof's top coming down onto it, or its
@@ -708,12 +714,18 @@ bool TerraData::raycast_columns(const glm::vec3& origin, const glm::vec3& dir, f
                 if (t_face < t_enter || t_face > t_exit || t_face >= best_t) continue;
                 best_t = t_face;
                 best_n = glm::vec3(0.0f, 0.0f, dir.z < 0.0f ? 1.0f : -1.0f);
+                best_span = static_cast<int>(i) + 1;
+                // A descending ray meets the roof's top; a climbing one meets its underside,
+                // which is the ceiling of the space below it.
+                best_ceiling = dir.z >= 0.0f;
             }
             if (best_t <= t_exit) {
                 hit.tile = glm::ivec2(ix, iy);
                 hit.t = best_t;
                 hit.point = origin + dir * best_t;
                 hit.normal = best_n;
+                hit.span = best_span;
+                hit.ceiling = best_ceiling;
                 return true;
             }
         }
@@ -724,6 +736,8 @@ bool TerraData::raycast_columns(const glm::vec3& origin, const glm::vec3& dir, f
                 hit.t = t_top;
                 hit.point = origin + dir * t_top;
                 hit.normal = glm::vec3(0.0f, 0.0f, 1.0f);
+                hit.span = 0;
+                hit.ceiling = false;
                 return true;
             }
         }

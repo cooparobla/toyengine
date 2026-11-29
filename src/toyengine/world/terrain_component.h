@@ -79,6 +79,13 @@ class TerrainSampler;
 /// How a terrain's tiles are laid out. See tile_grid.h.
 class TileGrid;
 
+/// Which face of a column an edit moves; see tile_edit.h, where it is defined and where the
+/// edit that takes it lives. Declared rather than included: pulling tile_edit.h in here would
+/// make `tile_raise` and its four siblings visible in every translation unit that touches a
+/// terrain, and the editor's own same-named forwards (editor/terrain/tile_brush.h) then become
+/// ambiguous at every call site in its Tile Mode.
+enum class TileSurface : std::uint8_t;
+
 /// Only named here by raw pointer (see TerrainComponent::set_streaming_system()), so a terrain's
 /// header stays clear of the streaming policy it is driven by.
 class TerrainSystem;
@@ -821,6 +828,32 @@ public:
      * @return False when `world` is off the terrain.
      */
     bool raise_at(const glm::vec3& world, int radius_tiles, int delta);
+
+    /**
+     * @brief raise_tiles() for a world with enclosed spaces in it: moves the one surface of each
+     *        column of `rect` that lies at `height_steps`, through the spans (tile_edit.h).
+     *
+     * What a runtime tool calls when the ground it is editing may have rock over it -- or BE the
+     * rock over something. Breaking through is allowed: a roof milled through opens the space
+     * under it to the sky, a floor raised into its ceiling closes it. The open sheet is queued
+     * exactly as raise_tiles() queues it; water sealed inside a span is clamped, not settled.
+     *
+     * @return The tiles changed this instant -- not counting water still to arrive.
+     */
+    IRect raise_tile_surface(const IRect& rect, float height_steps, TileSurface surface, int delta);
+
+    /**
+     * @brief raise_tile_surface() around a pick: the square of `radius_tiles` either side of the
+     *        tile `hit` landed on, moving the surface the hit itself names.
+     *
+     * Takes the hit rather than a world position, which raise_at() has to: a hit already knows
+     * which of a column's surfaces was aimed at, and on a grid that is not a plane a position
+     * alone cannot be turned back into a height. The brush is clipped by the layout, exactly as
+     * raise_at() clips one.
+     *
+     * @return False when the hit is off the terrain, or when nothing moved.
+     */
+    bool raise_surface_at(const TileHit& hit, int radius_tiles, int delta);
 
     /**
      * @brief Casts a world-space ray at the tile columns; the hit is in the terrain's own space

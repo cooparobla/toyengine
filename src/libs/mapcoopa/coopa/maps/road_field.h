@@ -60,12 +60,18 @@ struct RoadSample {
     /** @brief Half the carriageway's width there, in grid units -- the class's own width. */
     double half_width = 0.0;
     /**
-     * @brief The nearest run crosses water here.
+     * @brief The point is under the deck of a water crossing.
      *
      * A road follows a Delaunay edge and a river the dual Voronoi edge, so the two cross by
-     * construction and the road pass can say which runs are bridged without any geometry. A
-     * consumer that bakes a roadway into the ground needs this to leave the crossing alone: the
-     * deck is above the water, and grading there would fill the channel.
+     * construction and the road pass can say where a run bridges without any geometry. This is
+     * that crossing's deck and not the whole run: it is set within half the channel plus the
+     * carriageway of where the road meets the river, and clear on the rest of the same run. A
+     * consumer that bakes a roadway into the ground needs it to leave the crossing alone -- the
+     * deck is above the water, and grading there would fill the channel -- while still paving
+     * the carriageway either side.
+     *
+     * A road running INTO a water cell does not set this. That is per point, from the water under
+     * the point, which is the consumer's own decision and finer than a run can express.
      */
     bool bridge = false;
 
@@ -99,9 +105,18 @@ public:
      * @param center The cell containing `p` -- the caller already had to find it, and it is what
      *               keeps this cheap: only the segments filed under that cell are scanned.
      * @param p      The point, in the graph's own frame.
+     * @param min_half_width Least half-width any carriageway is answered at, in grid units. A
+     *               consumer sampling the ground coarser than a road is wide passes its own
+     *               resolution here, exactly as it does to `WaterField::at()` for a channel: a
+     *               trail narrower than the sample spacing otherwise lands on a tile centre only
+     *               here and there, which is a dotted line of road rather than a road. The index
+     *               needs nothing for this -- a segment is already filed under every cell within
+     *               its length plus the cell's full reach, which is a far larger margin than any
+     *               sampling floor.
      * @return The nearest run's class, distance and width, or a `None` sample.
      */
-    RoadSample at(const MapCenter& center, const MapPoint& p) const {
+    RoadSample at(const MapCenter& center, const MapPoint& p,
+                  double min_half_width = 0.0) const {
         RoadSample out;
         const std::size_t index = static_cast<std::size_t>(center.index);
         if (segments_.empty() || index >= cells_.size()) return out;
@@ -116,6 +131,12 @@ public:
             // Nearest by how far INTO the carriageway the point is, not by raw distance: a trail
             // whose centreline is closer must not win over a highway the point is actually
             // standing on, or a crossroads reads as the narrower of the two roads meeting there.
+            //
+            // The sampling floor is deliberately NOT applied here. It raises every candidate to
+            // the same width, which compresses exactly the differences this comparison turns on
+            // and hands a crossroads to whichever centreline is nearer -- the outcome the rule
+            // above exists to prevent. The floor widens what the winner ANSWERS with; it does not
+            // choose the winner.
             const double reach = d - s.half_width;
             if (winner == nullptr || reach < best) {
                 best = reach;
@@ -125,7 +146,7 @@ public:
         }
         if (winner == nullptr) return out;
         out.road_class = winner->road_class;
-        out.half_width = winner->half_width;
+        out.half_width = std::max(winner->half_width, min_half_width);
         out.bridge = winner->bridge;
         return out;
     }
@@ -144,6 +165,12 @@ private:
     struct Bucket {
         std::uint32_t first = 0;
         std::uint32_t count = 0;
+    };
+
+    /** @brief One water crossing of a run: where its deck is, and how far the deck reaches. */
+    struct Crossing {
+        MapPoint at;
+        double radius = 0.0;
     };
 
     /**
@@ -178,21 +205,55 @@ private:
             }
         }
 
+        std::vector<Crossing> crossings;
         for (const MapRoad& run : graph.roads) {
             if (!config.enable_roads || run.points.size() < 2) continue;
             const double half = road_width_for(config, run.road_class) * 0.5;
-            // A run's `bridge` is per EDGE, and a run covers many; a point near a crossing is
-            // what matters, so the flag is carried on every segment of a run that bridges
-            // anything. Runs are short -- a maximal same-class chain between two junctions -- so
-            // this is not the whole network being marked.
-            bool bridged = false;
+
+            // Where this run's decks are. A road follows the Delaunay edge `d0`-`d1` and a river
+            // the dual Voronoi edge, so the crossing is the midpoint between the two sites -- and
+            // the corner-cutting the run was smoothed with leaves that midpoint ON the
+            // centreline, because the limit curve of Chaikin's scheme is a quadratic B-spline and
+            // one passes through the midpoint of every leg of its control polygon. Only the sites
+            // themselves move. The deck reaches half the channel either side of that point plus
+            // the carriageway's own half-width; a segment within that reach is on the deck, and
+            // every other segment of the run is ordinary carriageway.
+            //
+            // A road ENTERING a water cell is deliberately not a crossing here. A consumer baking
+            // a roadway decides that per point, from the water under the point -- which is both
+            // finer than a per-run flag can be and the reason a causeway's dry approach should be
+            // paved right up to the waterline.
+            crossings.clear();
             for (const EdgeId id : run.edges) {
                 const std::size_t e = static_cast<std::size_t>(id);
-                if (e < graph.edges.size() && graph.edges[e].bridge) { bridged = true; break; }
+                if (e >= graph.edges.size()) continue;
+                const MapEdge& edge = graph.edges[e];
+                if (edge.river <= 0) continue;
+                if (edge.d0 == k_invalid_id || edge.d1 == k_invalid_id) continue;
+                const MapPoint& d0 = graph.centers[static_cast<std::size_t>(edge.d0)].point;
+                const MapPoint& d1 = graph.centers[static_cast<std::size_t>(edge.d1)].point;
+                // Projected back onto the shell: the chord's midpoint sits inside a globe by the
+                // sagitta, which at a half-cell is the same order as a trail's half-width.
+                crossings.push_back(Crossing{
+                    graph.on_surface(MapPoint{(d0.x + d1.x) * 0.5, (d0.y + d1.y) * 0.5,
+                                              (d0.z + d1.z) * 0.5}),
+                    river_width(config, edge.river) * 0.5 + half});
             }
+
             for (std::size_t i = 1; i < run.points.size(); ++i) {
-                segments_.push_back(Segment{run.points[i - 1], run.points[i], half,
-                                            run.road_class, bridged});
+                const MapPoint& a = run.points[i - 1];
+                const MapPoint& b = run.points[i];
+                bool bridged = false;
+                for (const Crossing& crossing : crossings) {
+                    const double d = graph.is_sphere()
+                                       ? distance_to_segment(crossing.at, a, b)
+                                       : distance_to_segment(crossing.at.x, crossing.at.y, a, b);
+                    if (d <= crossing.radius) {
+                        bridged = true;
+                        break;
+                    }
+                }
+                segments_.push_back(Segment{a, b, half, run.road_class, bridged});
             }
         }
         if (segments_.empty()) return;

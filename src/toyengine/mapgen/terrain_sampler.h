@@ -455,7 +455,7 @@ private:
             const coopa::maps::CaveSample cave = caves_->at(cell, p);
             if (cave.inside()) apply_cave_(r, cave, spans_out);
         }
-        apply_roadway_(r, cell, p);
+        apply_roadway_(r, cell, p, per_unit);
         return r;
     }
 
@@ -474,11 +474,15 @@ private:
      * surface for has to stay water.
      */
     void apply_roadway_(TileCell& r, const coopa::maps::MapCenter& cell,
-                        const coopa::maps::MapPoint& p) const {
+                        const coopa::maps::MapPoint& p, double per_unit) const {
         if (!roads_ || roads_->empty()) return;
         if (r.water_kind != static_cast<std::uint8_t>(WaterKind::None)) return;
         if (r.roofed() || r.has(TileCell::Spilled)) return;
-        const coopa::maps::RoadSample road = roads_->at(cell, p);
+        // Sampled at the grid's own resolution, as the channel is: the narrowest class is a few
+        // metres wide, a tile need not be, and asked at its true width a trail lands on a tile
+        // centre only here and there -- a dotted line of road rather than a road.
+        const coopa::maps::RoadSample road =
+            roads_->at(cell, p, k_road_min_half_tiles / per_unit);
         if (!road.on_road() || road.bridge) return;
         r.set(TileCell::Road, true);
         r.set_top_kind(TileKind::Road);
@@ -864,6 +868,10 @@ private:
 
     /** @brief Half-width rivers are sampled at, at the least, in tiles: a 4-connected run of tiles. */
     static constexpr double k_river_min_half_tiles = 0.75;
+
+    /** @brief Half-width roads are sampled at, at the least, in tiles. The channel's rule, for the
+     *         same reason: the narrowest class is a few metres wide and a tile need not be. */
+    static constexpr double k_road_min_half_tiles = 0.75;
 
     /**
      * @brief Least headroom an open span must have to be written, in whole steps.

@@ -163,7 +163,21 @@ void main() {
     int base_steps = int(cf.light_dir.w);
     int steps = base_steps * 2;
     int light_steps = int(cf.light_color.w);
-    float dt0 = clamp((t_end - t_start) / float(base_steps), 25.0, 400.0);
+    // The floor is the finest structure the density field can hold, not a round number. The
+    // detail volume is 64 texels across DETAIL_PERIOD, so its smallest feature is one texel and
+    // a step may be at most half of that to resolve it.
+    //
+    // A step coarser than that samples the cloud's surface by luck: whether a ray lands on it
+    // depends on that ray's start offset, so the jitter below stops being noise that averages
+    // away and becomes a fixed hit/miss pattern locked to the screen -- a standing lattice the
+    // temporal reconstruction then preserves rather than removes, because it is structure. The
+    // CONTRAST term below softens the surface for long steps to take the edge off that, but it
+    // cannot recover detail the march never sampled.
+    //
+    // Raising cloud_quality does NOT help, which is the tell: this clamp sets the step, so past
+    // the point where it binds, more steps buy nothing.
+    float dt_floor = (DETAIL_PERIOD / 64.0) * 0.5;
+    float dt0 = clamp((t_end - t_start) / float(base_steps), dt_floor, 400.0);
     // The start offset: interleaved gradient noise across the screen (neighbours differ, so the
     // reconstruction's spatial average sees well-spread offsets), advanced by the golden ratio
     // each time this pixel is traced again (every 4th frame), so its own offsets over time are a

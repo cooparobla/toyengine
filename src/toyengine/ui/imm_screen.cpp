@@ -228,14 +228,27 @@ void ImmScreen::ensure_canvas_() {
     on_ready();
 }
 
-float ImmScreen::canvas_scale() const {
-    // The CanvasComponent lives on the canvas object's PARENT -- ensure_canvas_() builds the
-    // canvas as a child of this screen's owner (see its doc), so the ratio is one hop up.
-    if (canvas_ == nullptr || canvas_->owner == nullptr) return 1.0f;
+coopa::ui::CanvasComponent* ImmScreen::host_canvas_() const {
+    if (canvas_ == nullptr || canvas_->owner == nullptr) return nullptr;
     coopa::scene::SceneObject* parent = canvas_->owner->parent();
-    if (parent == nullptr) return 1.0f;
-    if (auto* cc = parent->get_component<coopa::ui::CanvasComponent>()) return cc->scale_factor();
-    return 1.0f;
+    if (parent == nullptr) return nullptr;
+    return parent->get_component<coopa::ui::CanvasComponent>();
+}
+
+float ImmScreen::canvas_scale() const {
+    const coopa::ui::CanvasComponent* cc = host_canvas_();
+    return cc != nullptr ? cc->scale_factor() : 1.0f;
+}
+
+glm::vec2 ImmScreen::window_to_canvas(glm::vec2 window_px) const {
+    const coopa::ui::CanvasComponent* cc = host_canvas_();
+    if (cc == nullptr) return window_px;
+    // The three terms coopa::ui::UiInput::update() applies to the cursor, inverted and in the
+    // same order, minus the cursor scale and the Y flip -- see the doc on the declaration for
+    // why both are deliberately absent.
+    const float zoom = cc->display_zoom() > 0.0f ? cc->display_zoom() : 1.0f;
+    const float scale = cc->scale_factor() > 0.0f ? cc->scale_factor() : 1.0f;
+    return (window_px - cc->screen_origin()) / (zoom * scale);
 }
 
 }  // namespace toy::ui

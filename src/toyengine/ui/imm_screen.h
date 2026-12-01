@@ -204,6 +204,33 @@ public:
     float canvas_scale() const;
 
     /**
+     * @brief Converts a framebuffer-pixel position into this screen's canvas coordinates.
+     *
+     * The inverse of the mapping `coopa::ui::UiInput::update()` applies to the cursor, so a
+     * point from `toy::core::Engine::world_to_window()` lands in the space draw() draws in --
+     * which is what a screen anchoring an overlay to something in the world needs.
+     *
+     * A canvas the window owns has no origin and no magnification, and this is then exactly a
+     * divide by canvas_scale(). A canvas PLACED inside part of the target carries both, and
+     * they are what canvas_scale() alone leaves out: a host drawing a scene's screens inside
+     * one panel sets them (`coopa::ui::CanvasComponent::set_screen_origin()` /
+     * `set_display_zoom()`), and an overlay that ignored them is displaced by that panel's
+     * corner.
+     *
+     * Two things this deliberately does NOT do:
+     * - It does not apply the host's cursor scale. That factor turns the platform's cursor
+     *   units into framebuffer pixels, and `world_to_window()` already answers in those.
+     * - It does not flip Y. UiInput reaches a +Y-up canvas position and the immediate layer
+     *   flips it straight back, so the Context a screen draws into is +Y DOWN from the
+     *   top-left -- the same direction `world_to_window()` returns. Only the origin and the
+     *   two scales differ.
+     *
+     * @param window_px A position in framebuffer pixels.
+     * @return glm::vec2 The same position in canvas units.
+     */
+    glm::vec2 window_to_canvas(glm::vec2 window_px) const;
+
+    /**
      * @brief This screen's game roles -- which colour health is, what an empty slot looks like.
      *
      * The defaults if theme_ref named nothing, so draw() can always use it. Pair it with
@@ -302,6 +329,14 @@ protected:
 private:
     /** @brief Builds the canvas and applies the theme, font and sound. Idempotent. */
     void ensure_canvas_();
+
+    /**
+     * @brief The CanvasComponent hosting this screen, or null before the canvas is built.
+     *
+     * It lives on the canvas object's PARENT -- ensure_canvas_() builds the canvas as a child
+     * of this screen's owner (see its doc), so it is one hop up.
+     */
+    coopa::ui::CanvasComponent* host_canvas_() const;
 
     coopa::ui::ImmediateCanvas* canvas_ = nullptr;
     /// See set_scene_blur(). Written by draw(), read by the engine after late_update().

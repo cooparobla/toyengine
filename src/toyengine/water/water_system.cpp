@@ -4,8 +4,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
-#include <cstdlib>
 
 #include <coopa/asset/asset_manager.h>
 #include <coopa/event/signal.h>
@@ -1242,7 +1240,10 @@ bool WaterSystem::floater_substep_(BuoyantEntry& e, coopa::physx::PhysicsWorld& 
     auto* body = world.get_body(e.rigidbody->body_id());
     if (!body || body->type != coopa::physx::dynamics::BodyType::Dynamic) return false;
     if (!buoy.simulated) {
-        frozen_substep_(e, *body, gravity, h);
+        // The gravity where the BODY is, not the world's uniform fallback: on a world with
+        // gravity sources those differ by the body's angular distance from wherever the uniform
+        // vector happens to point, and buoyancy is defined as opposing local gravity.
+        frozen_substep_(e, *body, world.gravity_at(body->position), h);
         return false;
     }
 
@@ -1460,9 +1461,25 @@ void WaterSystem::frozen_substep_(BuoyantEntry& e, coopa::physx::dynamics::Body&
     float density = 1000.0f;
     float best_depth = 0.0f;
     glm::mat4 to_local(1.0f);
-    glm::vec3 up = world_up;
+    // The water body's frame is used to SAMPLE (below): a local-frame body measures its surface
+    // along its own axes and a world-XY lookup would miss it entirely. It is NOT where up comes
+    // from. Buoyancy opposes gravity, and a frame's Z column is only the local up at the place
+    // that frame was baked for -- on a curved world it can be anything elsewhere, including
+    // pointing straight into the ground, which is a buoyant force that drives a floater under.
+    const glm::vec3 up = world_up;
     for (const WaterBody* wb : bodies_) {
         if (!wb->baked) continue;
+        // On a curved world a body's own frame only describes the patch it was baked for. The
+        // XY lookup below is blind to that: a sea on the FAR SIDE of the globe projects onto the
+        // same local XY and answers happily, with a surface height measured down an axis that
+        // points into the ground from here. Its reported depth is then enormous, it wins the
+        // deepest-wins compare below, and the floater is handed a surface that does not exist --
+        // which is how a crate could be told it was fully submerged while bobbing in the air.
+        // A frame whose up disagrees with local gravity is not the water under this body.
+        if (wb->local_frame) {
+            const glm::vec3 frame_up = glm::normalize(glm::vec3(wb->baked_world[2]));
+            if (glm::dot(frame_up, world_up) <= 0.0f) continue;
+        }
         const glm::mat4 wb_to_local = wb->local_frame ? glm::inverse(wb->baked_world) : glm::mat4(1.0f);
         const glm::vec3 lp = glm::vec3(wb_to_local * glm::vec4(body.position, 1.0f));
         WaterBaseSample bs;
@@ -1475,7 +1492,6 @@ void WaterSystem::frozen_substep_(BuoyantEntry& e, coopa::physx::dynamics::Body&
         density    = wb->density;
         to_local   = wb_to_local;
         best_depth = depth;
-        up         = wb->local_frame ? glm::normalize(glm::vec3(wb->baked_world[2])) : world_up;
         hit        = true;
     }
     if (!hit) {
@@ -1499,6 +1515,7 @@ void WaterSystem::frozen_substep_(BuoyantEntry& e, coopa::physx::dynamics::Body&
         volume += p.volume;
     }
     const float f = glm::clamp((base.height - z_lo) / std::max(z_hi - z_lo, 1e-3f), 0.0f, 1.0f);
+
     buoy.in_water = f > 0.0f;
     buoy.submerged_fraction = f;
     if (f > 0.0f) {

@@ -1019,21 +1019,27 @@ void ToyRenderPipeline::snapshot_scene_(coopa::scene::Scene& scene) {
     fs.volumes.clear();
     // Depth-first, pruning at an inactive object: disabling a parent hides everything under
     // it (runtime children included -- a water body's tiles, the weather's effects).
-    std::function<void(coopa::scene::SceneObject&)> visit = [&fs, &visit](coopa::scene::SceneObject& obj) {
+    // A plain recursive lambda, not a `std::function`: this visits every object in the scene
+    // every frame -- tens of thousands on a streamed world -- and a `std::function` makes each
+    // one an indirect call the compiler cannot inline through.
+    const auto visit = [&fs](auto&& self, coopa::scene::SceneObject& obj) -> void {
             if (!obj.active()) return;
             bool dir = false, point = false, spot = false, mesh = false, sdf = false, vol = false;
             for (const auto& comp : obj.components()) {
                 coopa::scene::Component* c = comp.get();
-                if (!dir)   if (auto* x = dynamic_cast<DirectionalLightComponent*>(c)) { dir = true; if (!fs.dir_light) fs.dir_light = x; }
-                if (!point) if (auto* x = dynamic_cast<PointLightComponent*>(c)) { point = true; fs.point_lights.push_back(x); }
-                if (!spot)  if (auto* x = dynamic_cast<SpotLightComponent*>(c))  { spot = true;  fs.spot_lights.push_back(x); }
-                if (!mesh)  if (auto* x = dynamic_cast<MeshRenderer*>(c))        { mesh = true;  fs.mesh_renderers.push_back(x); }
-                if (!sdf)   if (auto* x = dynamic_cast<SdfRenderer*>(c))         { sdf = true;   fs.sdf_renderers.push_back(x); }
-                if (!vol)   if (auto* x = dynamic_cast<VolumeComponent*>(c))     { vol = true;   fs.volumes.push_back(x); }
+                // `continue` after a hit: a component is exactly one of these types, so the
+                // remaining casts cannot match and are pure cost. The `!found` guards keep the
+                // get_components() semantics of taking the FIRST of each type per object.
+                if (!dir)   if (auto* x = dynamic_cast<DirectionalLightComponent*>(c)) { dir = true; if (!fs.dir_light) fs.dir_light = x; continue; }
+                if (!point) if (auto* x = dynamic_cast<PointLightComponent*>(c)) { point = true; fs.point_lights.push_back(x); continue; }
+                if (!spot)  if (auto* x = dynamic_cast<SpotLightComponent*>(c))  { spot = true;  fs.spot_lights.push_back(x); continue; }
+                if (!mesh)  if (auto* x = dynamic_cast<MeshRenderer*>(c))        { mesh = true;  fs.mesh_renderers.push_back(x); continue; }
+                if (!sdf)   if (auto* x = dynamic_cast<SdfRenderer*>(c))         { sdf = true;   fs.sdf_renderers.push_back(x); continue; }
+                if (!vol)   if (auto* x = dynamic_cast<VolumeComponent*>(c))     { vol = true;   fs.volumes.push_back(x); continue; }
             }
-            for (const auto& child : obj.children()) visit(*child);
+            for (const auto& child : obj.children()) self(self, *child);
     };
-    for (const auto& root : scene.root_objects()) visit(*root);
+    for (const auto& root : scene.root_objects()) visit(visit, *root);
 }
 
 const coopa::gfx::memory::Buffer* ToyRenderPipeline::static_instances_for_(const ParticleMeshBatch& pb,

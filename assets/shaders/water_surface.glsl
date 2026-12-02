@@ -629,7 +629,24 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
     // surface, a flat body of water and a world with no night light are each untouched.
     // Fresnel-weighted, so it rises toward grazing angles -- where a dark sea really does turn
     // into a mirror -- instead of washing the surface flat.
-    float night_fill = lights.sky_extra.z;
+    // CLAMPED, because the fill is a fraction of daylight and nothing bounds how large a
+    // caller may make it. An authored scene sets it directly and modestly (planet_demo's
+    // `moon_intensity` is 0.045); a driven one derives it from a whole system's bounced light,
+    // where several nearby bodies sum toward their own cap -- an order of magnitude more. The
+    // sheen is linear in it, so the same ramp that reads as moonlight on a shore reads as
+    // DAYLIGHT on a sea, which is a pale wash over a night-side ocean rather than a dark one.
+    //
+    // Compounding it: the ramp below rises toward grazing angles, which is right standing on a
+    // shore -- only the far water is grazing. Seen from orbit the WHOLE sea is grazing, so every
+    // pixel of it sits at the top of the ramp at once, and there is no dynamic range left to
+    // make the limb read differently from the middle.
+    //
+    // The ceiling is a little above what an authored scene asks for, so those are untouched and
+    // only a driven aggregate is bounded. Measured on `demos/solar_system_demo`'s attended world:
+    // the sea's mean luma goes 59.9 -> 28.3 against 9.4 with the sheen off entirely, so it stays
+    // plainly a surface and stops being a daylit one.
+    const float k_sheen_max_fill = 0.12;
+    float night_fill = min(lights.sky_extra.z, k_sheen_max_fill);
     if (night_fill > 0.0 && lights.world_frame.w > 0.0) {
         vec3  up     = gfx_world_up(s.position_ws, lights.world_frame);
         vec3  sun_to = normalize(-lights.dir_direction.xyz);

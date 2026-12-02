@@ -2078,8 +2078,20 @@ private:
 
     /// gravity_at() over the sources: the strongest acting at `p` (or the uniform gravity), and in
     /// `up` the unit direction away from that source's centre (zero when none acts).
+    /// The strongest source reaching `p`, with DISTANCE as the tiebreak.
+    ///
+    /// The tiebreak is not a refinement, it is what makes the answer right in the common case: a
+    /// source pulls with zero strength until whatever it belongs to is ready, so while two or
+    /// more are still at zero every acceleration compares equal and the winner would otherwise be
+    /// whichever was added first. `up_at()` is answered from that winner, so a body standing on
+    /// one curved ground was told "up" by another one somewhere else entirely.
+    ///
+    /// Inside `radius` the full `strength` applies with no interior falloff -- the sources model
+    /// a surface to stand on, not a mass distribution to fly through -- and at the exact centre
+    /// there is no direction at all, which is why `up_at()` falls back to the uniform field.
     glm::vec3 field_at_(const glm::vec3& p, glm::vec3& up) const {
         float best = 0.0f;
+        float best_r = 0.0f;
         glm::vec3 pull = gravity_;
         up = glm::vec3(0.0f);
         bool found = false;
@@ -2090,8 +2102,9 @@ private:
             if (g.range > 0.0f && r > g.range) continue;
             if (r < 1e-6f) continue;   // at the very centre there is no "down"
             const float a = r <= g.radius ? g.strength : g.strength * (g.radius / r) * (g.radius / r);
-            if (!found || a > best) {
+            if (!found || a > best || (a == best && r < best_r)) {
                 best = a;
+                best_r = r;
                 pull = d / r * a;
                 up = -d / r;
                 found = true;

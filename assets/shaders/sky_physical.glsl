@@ -340,8 +340,8 @@ vec3 sky_physical(vec3 dir, vec2 uv) {
         vec3 t_view = sky_transmittance(u_sky_transmittance, atmo, view_r, dir.z);
         // The moon discs first: their coverage then occludes the stars and the sun discs behind
         // them -- a body is a body, not a hologram the backdrop shines through. The arrays when
-        // the frame carries any (sky_body_counts), the single built-in pair otherwise; a legacy
-        // moon is a full disc -- always opposite the sun, so lit straight on (zero lit).
+        // the frame carries any (sky_body_counts), the single built-in pair otherwise; the
+        // built-in moon is a full disc -- always opposite the sun, so lit straight on (zero lit).
         vec4 moons = vec4(0.0);
         if (lights.sky_body_counts.y > 0.5) {
             int count = int(lights.sky_body_counts.y + 0.5);
@@ -392,7 +392,7 @@ vec3 sky_space(vec3 dir) {
     vec3 sky = vec3(0.0);
     // The moon discs first: their coverage occludes the stars and the sun discs behind them --
     // a body is a body, not a hologram the backdrop shines through. The arrays when the frame
-    // carries any (sky_body_counts), the single built-in pair otherwise; a legacy moon is a
+    // carries any (sky_body_counts), the single built-in pair otherwise; the built-in moon is a
     // full disc -- always opposite the sun, so lit straight on (zero lit).
     vec4 moons = vec4(0.0);
     if (lights.sky_body_counts.y > 0.5) {

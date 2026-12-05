@@ -60,8 +60,9 @@ TerrainMode infer_terrain_mode(const fkyaml::node& node);
  * @param terrain  The terrain to add the style to; its `styles` grows by one.
  * @param assets   Asset manager the pieces load through.
  * @param base_dir Directory relative paths resolve against (a scene's own folder, or empty).
- * @param name     What to call the style in log lines -- the set's path, or a legacy style name.
- * @param value    The tile-set object path, or a legacy mesh prefix.
+ * @param name     What to call the style in log lines -- the set's path, or the name a
+ *                 `styles:` map gave it.
+ * @param value    The tile-set object path, or a bare mesh prefix.
  * @return The new style's index.
  */
 int add_terrain_tile_set(TerrainComponent& terrain, coopa::asset::AssetManager& assets,

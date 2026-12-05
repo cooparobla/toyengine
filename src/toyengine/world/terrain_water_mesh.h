@@ -78,10 +78,12 @@ inline int skirt_tiles_from_metres(float metres, float tile_size) {
  *                     field's own tile_size so the apron's physical reach does not change with it.
  * @param still        Receives the sea and lakes.
  * @param flowing      Receives the rivers.
+ * @param still_lava   Receives the standing bodies a column marks as lava, kept apart from
+ *                     `still` so they can be given their own material. Null discards them.
  */
 void build_smooth_chunk_water(const TerrainField& field, glm::ivec2 chunk, int chunk_tiles,
                               float wave_scale_river, int skirt_tiles, ChunkWaterData& still,
-                              ChunkWaterData& flowing);
+                              ChunkWaterData& flowing, ChunkWaterData* still_lava = nullptr);
 
 } // namespace world
 } // namespace toy

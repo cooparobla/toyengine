@@ -163,9 +163,10 @@ inline T read_or(const fkyaml::node& node, const char* key, T fallback) {
 /**
  * @brief Encodes a `NoiseConfig` as a mapping node.
  *
- * Factored out because `MapConfig` carries two noise fields -- the island field
- * and the temperature variation field -- and eight keys written twice by hand is
- * eight chances for the second copy to fall behind the first.
+ * Factored out because `MapConfig` carries fourteen noise fields -- the island,
+ * temperature, relief, shape, beach, biome, terrain, blend, cave, hills, ridge,
+ * plateau, warp and seabed ones -- and eight keys written out once per field by
+ * hand is a chance for every copy but the first to fall behind it.
  *
  * @param noise The field parameters to encode.
  * @return A mapping node holding all eight parameters.
@@ -229,6 +230,7 @@ inline fkyaml::node config_to_node(const MapConfig& config) {
     towns["buildings_per_town"] = config.towns.buildings_per_town;
     towns["building_size_min_m"] = config.towns.building_size_min_m;
     towns["building_size_max_m"] = config.towns.building_size_max_m;
+    towns["building_aspect_max"] = config.towns.building_aspect_max;
     towns["town_building_scale"] = config.towns.town_building_scale;
     towns["village_building_scale"] = config.towns.village_building_scale;
     towns["water_clearance_m"] = config.towns.water_clearance_m;
@@ -271,7 +273,7 @@ inline fkyaml::node config_to_node(const MapConfig& config) {
     landmarks["cape_ocean_ratio_denominator"] = config.landmarks.cape_ocean_ratio_denominator;
 
     // The pass toggles live under one key rather than loose at the root: there are
-    // fourteen of them, they are the coarsest thing in the file, and grouping them
+    // fifteen of them, they are the coarsest thing in the file, and grouping them
     // is what lets a reader see the pipeline at a glance.
     fkyaml::node passes = fkyaml::node::mapping();
     passes["enable_water"] = config.enable_water;
@@ -474,8 +476,8 @@ inline fkyaml::node config_to_node(const MapConfig& config) {
  *
  * Every key is optional; one that is absent leaves the corresponding field
  * exactly as it was. That is what makes a configuration file *override* a
- * caller's defaults rather than replace them wholesale, and it is also why a map
- * saved before a parameter existed still loads.
+ * caller's defaults rather than replace them wholesale, and it is also why a
+ * configuration file that names no key for a parameter still loads.
  *
  * The one field that does not simply pass through is `MapConfig::image_size`,
  * which is reconciled against `meters_per_pixel` at the end: naming either one
@@ -635,9 +637,10 @@ inline void apply_config_node(const fkyaml::node& node, MapConfig& config) {
     grid_key_as_meters("road_width_m", "road_width", config.road_width_m);
     grid_key_as_meters("highway_width_m", "highway_width", config.highway_width_m);
 
-    // Legacy: widths used to be pixel counts at a nominal 1024 render of a
-    // 40-unit grid. Convert rather than ignore, so a map saved before widths
-    // became physical still draws its rivers and roads at the intended size.
+    // `river_factor` and the other unsuffixed width keys are PIXEL counts at a
+    // nominal 1024 render of a 40-unit grid. Converted rather than ignored, so a
+    // file naming them instead of the `_m` keys still draws its rivers and roads
+    // at the intended size.
     if (!node.contains("river_width_base_m") && node.contains("river_factor")) {
         const double pixels = static_cast<double>(detail::read_or(node, "river_factor", 1));
         config.river_width_base_m = (pixels * 2.0) / k_legacy_pixels_per_grid_unit;
@@ -829,6 +832,8 @@ inline void apply_config_node(const fkyaml::node& node, MapConfig& config) {
             detail::read_or(towns, "building_size_min_m", config.towns.building_size_min_m);
         config.towns.building_size_max_m =
             detail::read_or(towns, "building_size_max_m", config.towns.building_size_max_m);
+        config.towns.building_aspect_max =
+            detail::read_or(towns, "building_aspect_max", config.towns.building_aspect_max);
         // Legacy: one fixed size became a range. Collapse the range onto it so an
         // older map's buildings keep exactly the footprint they were saved with.
         if (!towns.contains("building_size_min_m") && towns.contains("building_size")) {
@@ -1005,7 +1010,10 @@ inline ConfigLoadResult load_config(const std::string& path, MapConfig& out_conf
  * The whole graph goes in -- cells, corners, edges, road runs, watercourses and
  * settlements, with every
  * adjacency list -- so the document is a save of generator state rather than a
- * derived export, and `map_from_node()` reconstructs it exactly.
+ * derived export, and `map_from_node()` reconstructs it. A `Fissure` vent is the
+ * one exception: `MapVolcano::line` and `MapVolcano::half_length` are neither
+ * written here nor read back, so a reloaded fissure carries their defaults and
+ * reads as a point vent.
  *
  * Keys are abbreviated (`i`, `x`, `d0`) on the bulk arrays. At a grid size of
  * 50 that is roughly 2,600 cells, 10,000 corners and 15,000 edges, and spelling
@@ -1261,6 +1269,7 @@ inline fkyaml::node map_to_node(const MapGraph& graph, const MapConfig& config) 
             node["lava_rise"] = vent.lava_rise;
             node["lava_radius"] = vent.lava_radius;
         }
+        if (vent.breach >= 0.0) node["breach"] = vent.breach;
         node["region"] = static_cast<int>(vent.region);
         volcanoes.push_back(std::move(node));
     }
@@ -1581,6 +1590,7 @@ inline bool map_from_node(const fkyaml::node& root, MapGraph& out_graph, MapConf
             vent.activity = detail::read_or(node, "activity", 0.0);
             vent.lava_rise = detail::read_or(node, "lava_rise", 0.0);
             vent.lava_radius = detail::read_or(node, "lava_radius", 0.0);
+            vent.breach = detail::read_or(node, "breach", -1.0);
             vent.region = static_cast<RegionId>(
                 detail::read_or(node, "region", static_cast<int>(k_invalid_id)));
             out_graph.volcanoes.push_back(std::move(vent));

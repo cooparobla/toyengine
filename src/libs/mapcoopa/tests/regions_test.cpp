@@ -60,8 +60,9 @@ COOPA_TEST(regions_layer_draws_regions_and_borders) {
 
     // Every pixel is exactly one region's colour or exactly the background -- nothing else, no
     // third value. That is the property that makes the layer readable as data, and it is why the
-    // near-black country borders that used to be stroked over the fills are gone: they were
-    // neither, and a consumer recovering a region from a pixel had no answer for them.
+    // layer strokes no near-black country border over the fills: such a pixel would be
+    // neither value, and a consumer recovering a region from a pixel would have no answer
+    // for it.
     std::size_t region_pixels = 0;
     for (int y = 0; y < regions.height; ++y) {
         for (int x = 0; x < regions.width; ++x) {

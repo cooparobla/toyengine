@@ -57,7 +57,7 @@ inline constexpr std::array<TileFace, 4> k_lateral_faces = {
  * @enum TileKind
  * @brief The surface a face is textured with -- one cell of the terrain atlas.
  *
- * A *surface*, not a biome: thirty-seven biomes (see coopa::maps::Biome) collapse onto this
+ * A *surface*, not a biome: forty biomes (see coopa::maps::Biome) collapse onto this
  * much smaller set, because what a face needs from a biome is only which patch of the atlas to
  * sample. TerrainSampler owns that collapse; nothing else in the tile system knows biomes exist.
  *
@@ -90,13 +90,42 @@ enum class TileKind : std::uint8_t {
      */
     Lava,
     /** @brief Cooled lava: dark, fine-grained, the ground a flow leaves behind. */
-    Basalt
+    Basalt,
+    /**
+     * @brief Organic sludge: the sand of a world whose chemistry is carbon rather than silicon.
+     *
+     * Warm and dark, so a dune field of it reads brown against bare ice rather than beige. The
+     * SIXTEENTH kind, and therefore the last one that fits -- see `k_tile_kind_count`.
+     */
+    Tholin
 };
 
-/** @brief Number of distinct `TileKind` values; the number of occupied atlas cells. */
-inline constexpr std::size_t k_tile_kind_count = 15;
+/**
+ * @brief Number of distinct `TileKind` values; the number of occupied atlas cells.
+ *
+ * **Sixteen is a ceiling, and it is not the atlas's.** `TileCell::kinds` packs a column's top
+ * and side kind into one byte, four bits each, so a kind numbered 16 or above wraps on its way
+ * into the ground and comes back as a different one entirely -- 16 reads as `Grass`. Nothing
+ * catches it: the kind is assigned correctly, written correctly as far as the compiler is
+ * concerned, and read back as grass on an airless world.
+ *
+ * So a seventeenth kind is not an atlas re-layout, it is a `.terra` FORMAT change: widen
+ * `kinds` to two bytes, bump the version in `terra_codec.h`, and re-bake every committed world.
+ * Until someone does that, a new surface has to be expressed by reusing one of these -- which
+ * is what `TerrainSampler::tile_kind_for_biome()` is for, and why forty biomes collapse onto
+ * sixteen surfaces rather than growing one each.
+ */
+inline constexpr std::size_t k_tile_kind_count = 16;
 
-/** @brief Atlas cells per row. 4 x 4 leaves one spare cell for a new kind without a re-layout. */
+/**
+ * @brief Atlas cells per row.
+ *
+ * 4 x 4, which is now exactly full. The grid is a pure consequence of `k_tile_kind_count` --
+ * the shader is handed both dimensions as `shader_params` (see `TerrainSystem`) and
+ * `tools/gen_terrain_atlas.py` lays the PNG out from the same pair, so the atlas itself would
+ * widen for the cost of these two constants and a regenerated texture. It is the nibble above,
+ * not this, that makes a seventeenth kind expensive.
+ */
 inline constexpr std::uint32_t k_atlas_columns = 4;
 /** @brief Atlas cells per column. */
 inline constexpr std::uint32_t k_atlas_rows = 4;
@@ -233,7 +262,7 @@ inline constexpr bool column_water_is_still(std::uint8_t water) {
     return water == k_water_still || water == k_water_lava;
 }
 
-/** @brief The eight downstream directions TileColumn::flow / TileRecord::flow name, 1-based. */
+/** @brief The eight downstream directions TileColumn::flow / TileCell::flow name, 1-based. */
 inline constexpr std::array<std::array<int, 2>, 8> k_flow_directions = {{
     {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}}};
 
@@ -381,6 +410,9 @@ inline TileKind side_kind_for(TileKind top) {
         case TileKind::Basalt: return TileKind::Basalt;
         case TileKind::Ice:   return TileKind::Ice;
         case TileKind::Water: return TileKind::Water;
+        // Loose over solid, the same read as grass over dirt: a dune cut through shows the ice
+        // bedrock it piled up on.
+        case TileKind::Tholin:   return TileKind::Ice;
         default:              return TileKind::Stone;
     }
 }
@@ -389,7 +421,7 @@ inline TileKind side_kind_for(TileKind top) {
 inline const char* const* tile_kind_names() {
     static const char* const names[k_tile_kind_count] = {
         "grass", "dirt", "stone", "sand", "snow", "rock", "water", "ice", "moss", "clay", "ash",
-        "salt",  "road", "lava",  "basalt"};
+        "salt",  "road", "lava",  "basalt", "tholin"};
     return names;
 }
 
@@ -421,7 +453,8 @@ inline const glm::vec3* tile_kind_base_colors() {
         {238.0f / 255.0f, 236.0f / 255.0f, 226.0f / 255.0f},   // salt
         {150.0f / 255.0f, 128.0f / 255.0f, 100.0f / 255.0f},   // road
         {196.0f / 255.0f,  58.0f / 255.0f,  22.0f / 255.0f},   // lava
-        { 54.0f / 255.0f,  50.0f / 255.0f,  56.0f / 255.0f}};  // basalt
+        { 54.0f / 255.0f,  50.0f / 255.0f,  56.0f / 255.0f},   // basalt
+        {150.0f / 255.0f,  96.0f / 255.0f,  54.0f / 255.0f}};  // tholin
     return colors;
 }
 

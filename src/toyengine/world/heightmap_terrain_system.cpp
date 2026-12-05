@@ -452,14 +452,15 @@ void HeightmapTerrainSystem::refresh_chunk_water_(HeightmapTerrain& terrain,
     const int skirt_tiles = skirt_tiles_from_metres(terrain.params.water_skirt_tiles,
                                                      terrain.field.geometry().tile_extent().x);
 
-    ChunkWaterData still, flowing;
+    ChunkWaterData still, flowing, still_lava;
     build_smooth_chunk_water(terrain.field, glm::ivec2(cx, cy), terrain.field.geometry().chunk_tiles,
-                             terrain.params.river_wave_scale, skirt_tiles, still, flowing);
+                             terrain.params.river_wave_scale, skirt_tiles, still, flowing,
+                             &still_lava);
 
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 3; ++pass) {
         const bool river = pass == 1;
-        const ChunkWaterData& data = river ? flowing : still;
-        const char* name = river ? "river" : "water";
+        const ChunkWaterData& data = pass == 2 ? still_lava : river ? flowing : still;
+        const char* name = pass == 2 ? "lava" : river ? "river" : "water";
         coopa::scene::SceneObject* existing = chunk_object.find_child(name);
 
         if (data.empty()) {
@@ -484,6 +485,11 @@ void HeightmapTerrainSystem::refresh_chunk_water_(HeightmapTerrain& terrain,
             }
             auto* body = object->add_component<water::WaterBody>();
             water::copy_water_settings(terrain.water_look, *body);
+            // A divergent-fluid surface carries its own preset: it is the one fluid that
+            // stands beside the terrain's own on the same world.
+            if (data.lava() && body->fluid != water::FluidKind::Lava) {
+                water::apply_fluid_preset(*body, water::FluidKind::Lava);
+            }
             body->mode = river ? water::WaterMode::Flowing : water::WaterMode::Planar;
             // Ownership stays with the chunk: add_child() here only links parentage (draining or
             // destroying the chunk takes this water with it), not the transform set above.

@@ -115,10 +115,10 @@ COOPA_TEST(bind_to_rig_with_automatic_weights_deforms_the_mesh) {
     expect(!file.contains("joints") && !file.contains("inverse_bind_matrices"),
            "bind: and carry no exported bone palette to outrank them");
 
-    // KNOWN GAP: the live runtime bend used to be verified here too. SkinnedMeshRenderer::
-    // find_rig_() now only ever finds a toy::rig::Rig COMPONENT (toyengine/scene/
-    // skinned_mesh_renderer.cpp) -- it no longer walks a bare SceneObject chain the way the
-    // editor's own Bind to Rig tool (bind_targets_()/rig_bone_segments_(), above) still does.
+    // KNOWN GAP: the live runtime bend is NOT verified here. SkinnedMeshRenderer::
+    // find_rig_() only ever finds a toy::rig::Rig COMPONENT (toyengine/scene/
+    // skinned_mesh_renderer.cpp) -- it does not walk a bare SceneObject chain the way the
+    // editor's own Bind to Rig tool (bind_targets_()/rig_bone_segments_(), above) does.
     // "Rig" here has no Rig component, so find_rig_() returns null and every vertex group is
     // written correctly but resolves to no live bone. Baking the vertex groups into the mesh
     // FILE (verified above) is still real and correct; making the editor also synthesize a

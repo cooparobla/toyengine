@@ -68,7 +68,7 @@ TerraData smooth() {
 
 } // namespace
 
-/** @brief A rectangular grid (tiles_x != tiles_y) -- impossible for the facade this replaces. */
+/** @brief A rectangular grid: TerraGeometry does not require tiles_x == tiles_y. */
 COOPA_TEST(geometry_allows_a_rectangular_grid) {
     TerraGeometry g;
     g.tiles_x = 20;

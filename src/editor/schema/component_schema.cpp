@@ -1281,6 +1281,14 @@ std::map<std::string, ComponentSchema>& schema_table_() {
                      "itself, so zooming in swings from a whole world in frame to looking out along its horizon"),
             with_tip(f_float("tangent_at_max_distance", 0.0f, 0.01f, 0.0f, 1.0f),
                      "The zoomed-out end of the same zoom-coupled look tilt; see tangent_at_min_distance"),
+            with_tip(f_float("zoom_curve_near_distance", 0.0f, 0.5f, 0.0f, 1000000.0f),
+                     "Unset: both zoom-coupled curves above are measured over the whole min_distance..max_distance "
+                     "zoom range. Set this pair to measure them over a band instead -- what a range spanning "
+                     "orders of magnitude needs, since a linear curve over one holds its zoomed-in end almost "
+                     "everywhere"),
+            with_tip(f_float("zoom_curve_far_distance", 0.0f, 0.5f, 0.0f, 1000000.0f),
+                     "The far end of that band; at and beyond it both curves hold their max-distance end. "
+                     "Collapsed (<= near) pins them to it"),
             f_bool("invert_x", false),
             f_bool("invert_y", false),
             f_float("mouse_sensitivity", 0.15f, 0.005f, 0.0f, 10.0f),
@@ -1638,8 +1646,8 @@ std::map<std::string, ComponentSchema>& schema_table_() {
                          "shores; off for a hand-authored one, which has no other source"),
                 with_tip(f_int("soil_depth_steps", 3, 0, 1024), "Steps of soil under the surface before bare stone"),
                 with_tip(with_label(f_int("max_merge", 0, 0, 512), "Max merge (tiles)"),
-                         "Widest merged flat run, in tiles; 0 = unlimited. A world whose surface leaves the world plane needs 1 "
-                         "and derives its own from its curvature"),
+                         "Widest merged flat run, in tiles; 0 = unlimited. A project whose ChunkShaper bends the chunk "
+                         "sets this itself"),
                 with_tip(f_int("chunk_size", 16, 4, 512), "Tiles per chunk side -- the streaming, drawing and collision unit"),
                 with_tip(with_label(f_int("view_radius", 3, 0, 64), "View radius (chunks)"),
                          "Chunks kept loaded around the camera in each direction"),
@@ -1873,7 +1881,7 @@ std::map<std::string, ComponentSchema>& schema_table_() {
                      "The terrain this world is written into. Empty: a terrain on this same object"),
             with_tip(f_enum("auto_apply", {"when_missing", "never", "always"}, true),
                      "When this applies itself without being asked.\n"
-                     "When Missing: the target has no data yet -- a world with no stored .tiles is generated "
+                     "When Missing: the target has no data yet -- a world with no stored .terra is generated "
                      "on load, and once the file exists the stored world wins. This is what a scene wants.\n"
                      "Never: only the Generate button, or a call from game code.\n"
                      "Always: every load, discarding whatever the target had"),

@@ -87,8 +87,8 @@ void tick_frames(toy::core::Engine& engine, int frames) {
 int tick_until(toy::core::Engine& engine, int max_frames, const std::function<bool()>& predicate) {
     // The budget is in frames, but what these predicates wait on is work on the job engine --
     // a terrain bake, an async asset load -- which takes the wall time it takes however fast
-    // the ticks go. So the frames also carry the wall time they used to imply when a headless
-    // tick was paced by the swapchain (a 60 Hz cap). Without that floor, a run whose present
+    // the ticks go. So the frames also carry the wall time a swapchain-paced tick would imply
+    // at a 60 Hz cap. Without that floor, a run whose present
     // mode never blocks -- vsync off is IMMEDIATE, see Swapchain::choose_present_mode -- spends
     // a 600-frame budget in under two seconds, and a bake that needs four never lands.
     const auto deadline = std::chrono::steady_clock::now() +

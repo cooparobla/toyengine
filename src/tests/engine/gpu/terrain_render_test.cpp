@@ -48,7 +48,7 @@ using namespace toy::test;
  * The scene is the shipped demo in its voxel read (voxel_terrain_demo()), but its world is shrunk
  * here before the first tick -- generation does not start until TerrainSystem's first
  * execute(), so the component is still unconfigured at this point. That keeps this test to a
- * 32-cell map and nine 8x8 chunks instead of the demo's ~10k cells and forty-nine 32x32 ones,
+ * 32-cell map and nine 8x8 chunks instead of the demo's 50-cell map and its 441 chunks,
  * which is the difference between a second and most of a minute.
  *
  * Everything is reached through CameraComponent::main()->scene rather than through an Engine
@@ -332,7 +332,7 @@ COOPA_TEST(focus_shadow_probe_measures_the_viewed_surface) {
            "focus probe: terrain_demo runs the focus shadow fit");
 
     // Park the orbit pivot over the middle of the shrunken 64-tile island, at about its plateau
-    // height (the demo's height_scale is 10 m), so the camera frames terrain rather than the
+    // height (the demo's height_scale is 32 m), so the camera frames terrain rather than the
     // empty sky past its edge.
     coopa::scene::SceneObject* marker = camera->scene->find_object_by_path(camera->focus_object);
     if (marker == nullptr || marker->get_transform() == nullptr) return;
@@ -479,11 +479,6 @@ COOPA_TEST(editing_tiles_remeshes_only_their_chunks) {
 }
 
 
-/**
- * @brief The water over a baked world: it never stands above the dry ground beside it, chunks
- *        draw it as WaterBody surfaces over sand beds (not as blocks), and a buoyant crate dropped
- *        into the sea floats at the surface rather than resting on it or sinking to the bed.
- */
 /** @brief A terrain chunk's water gets the WATER material -- most of all, its shader.
  *
  * The look of a water body is entirely the `water` shader's: the waves, the depth colour, the
@@ -553,6 +548,11 @@ COOPA_TEST(chunk_water_is_published_with_the_water_shader) {
            "water material: every body blends (" + std::to_string(not_blend) + " opaque)");
 }
 
+/**
+ * @brief The water over a baked world: it never stands above the dry ground beside it, chunks
+ *        draw it as WaterBody surfaces over sand beds (not as blocks), and a buoyant crate dropped
+ *        into the sea floats at the surface rather than resting on it or sinking to the bed.
+ */
 COOPA_TEST(water_lies_over_the_beds_and_floats_a_crate) {
     ScopedEnv fixed_dt("FIXED_DT", "0.016");
     ScopedEnv no_input("NO_INPUT", "1");
@@ -680,9 +680,9 @@ COOPA_TEST(water_lies_over_the_beds_and_floats_a_crate) {
  * @brief A flat terrain's chunks carry LOD levels, and the frame draws a fraction of its
  *        triangles once they are small enough on screen to take them.
  *
- * The LOD is a TileTerrain feature, not one belonging to any particular world shape: a streamed
- * world's outer rings are the same "small on screen, full density" waste a curved world's far
- * side is.
+ * The LOD is a TileTerrain feature and belongs to no particular world shape: a streamed world's
+ * outer rings are "small on screen, full density" waste whatever the ground underneath them
+ * does.
  *
  * Size on screen is driven through `mesh_lod_bias` rather than by flying the camera back: the
  * bias is exactly what the selector multiplies the projected size by (see gather_meshes_()), so
@@ -763,7 +763,7 @@ COOPA_TEST(far_chunks_draw_their_coarser_levels) {
 
     expect(full > 0 && coarse > 0, "lod: both passes drew the terrain (" + std::to_string(coarse / 1000) +
                                        "k, " + std::to_string(full / 1000) + "k triangles)");
-    // A tenth of the frame, not a fraction of `saving`: only the chunks the camera can see
+    // A twentieth of the frame, not a fraction of `saving`: only the chunks the camera can see
     // contribute to either figure, and how many that is belongs to the demo's framing rather
     // than to this contract. What the check is really for is the regression where the levels
     // stop being selected at all -- then the two frames are identical and the drop is zero.

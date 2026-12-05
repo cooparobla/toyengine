@@ -181,8 +181,7 @@ COOPA_TEST(match_target_rotation_turns_the_end_bones) {
     expect(glm::length(world(t.hand) - world(t.hand_target)) < 2e-3f, "match rotation: ...and the hand still reaches it");
 }
 
-// A former test here (ik_mannequin_reproduces_the_keyframed_clips) compared the mannequin and
-// mannequin_ik prefabs' SceneObject-addressed joints frame-for-frame. Both prefabs now pose a
-// toy::rig::Rig instead (bones are not SceneObjects), so that comparison no longer has
-// anything to address; toyengine/rig/ik_components.h's own bone-space IK is covered by
-// tests/engine/unit/rig_ik_test.cpp instead.
+// There is no frame-for-frame comparison of the mannequin and mannequin_ik prefabs here: both
+// pose a toy::rig::Rig, whose bones are not SceneObjects, so an object-addressed joint
+// comparison has nothing to address. Bone-space IK (toyengine/rig/ik_components.h) is covered
+// by tests/engine/unit/rig_ik_test.cpp.

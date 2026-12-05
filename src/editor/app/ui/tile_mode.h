@@ -54,7 +54,7 @@ public:
     /** @brief The live TileTerrain of the tile-mode object (null when it is gone). */
     toy::world::TerrainComponent* tile_live_() const;
 
-    /** @brief True when `id` carries a TileTerrain (or legacy Terrain) in the document. */
+    /** @brief True when `id` carries a TileTerrain (or the equivalent `Terrain`) in the document. */
     bool is_tile_terrain_object_(ObjectId id) const;
 
     void enter_tile_mode_(ObjectId id);

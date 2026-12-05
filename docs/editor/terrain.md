@@ -30,7 +30,7 @@ moves as usual, and **Alt**+drag moves the view instead of painting.
 ## Tools
 
 The toolbar on the left, and the **Tools** panel, list the tools. Number keys **1** to **7** pick
-them.
+the first seven; **Water** is on the toolbar only.
 
 | Tool | What it does | With Ctrl |
 |---|---|---|
@@ -41,6 +41,7 @@ them.
 | **Noise** | Adds natural, bumpy variation | Carves it in |
 | **Erode** | Wears steep slopes into gentler ones | |
 | **Paint** | Paints the chosen layer | Erases it |
+| **Water** | Floods the ground under the brush to the **Water Level**. Water fills as far as the basin runs, so a stroke can wet far more than the brush covers | Drains the body it touches |
 
 ## Brush
 

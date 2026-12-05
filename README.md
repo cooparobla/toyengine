@@ -518,11 +518,23 @@ src/toyengine/
 ├── render/     the render pipeline, its config, profiler, and passes/
 ├── scene/      gameplay components: camera controller, movers, cloth & skinned renderers
 ├── world/      streamed procedural tile terrain and heightmap terrain, snow
+├── mapgen/     MapGenerator: a mapcoopa MapConfig, the MapGraph it makes, and applying it
 ├── water/      WaterBody, Buoyancy, WaterSystem
 ├── weather/    weather conditions, the atmosphere model, the sky
+├── env/        local environmental influences: the EnvField every wind reactor samples
 ├── particles/  ParticleSystem, LightFlicker, the particle simulation
+├── fire/       authored flames, and fire that spreads through vegetation
+├── instance/   painted object instances: brush-placed props, instanced draws, streamed collision
+├── anim/       scene animation: clip states, crossfades, the string-keyed property registry
+├── rig/        skeletal animation: RigAsset, the live Rig, SkeletalAnimator, bone-space IK
+├── cloth/      garment cloth on an animated rig, blended against its own skinning
+├── hair/       hair and fur grown from a scalp mesh's faces, shaped by guide curves
+├── curve/      authored Bezier paths: CurveData and every function that reads one
+├── nodegraph/  the node-graph machinery itself: types, sockets, validation, evaluation
+├── procgraph/  procedural graphs baked into an object subtree, one consumer of nodegraph/
 ├── audio/      the audio system, buses, music; the components that need them
 ├── destruct/   Voronoi mesh fracture (pure CPU, no scene or GPU)
+├── item/       inventories and hotbars: the model a UI only visualises
 ├── save/       save slots, ISaveable, the save/load system
 ├── debug/      the F3 stats overlay and the game-facing watch/text API
 └── ui/         UI asset helpers: open/close a screen, UiController widget bindings
@@ -531,6 +543,9 @@ src/editor/         toyengine_editor: app & panels, documents & undo, schemas, m
 src/hub/            toyengine_hub: the project launcher (a GUI over tools/toyhub)
 src/tests/          the test suites: engine/ and editor/, each unit / gpu / extended
 tools/          asset generators (gen_*.py), toyhub, the icon exporter, profiling helpers
+python/         toyproject: a uv project whose library WRITES a project's assets -- the YAML
+                and PNG the engine loads. It never talks to the engine
+configuration/  root_directory.h.in, the configure_file input that exports PROJ_DIR
 templates/      project/: the files `toyhub new` / `toyhub add` create a project from
 cmake/          ToyProject.cmake: toyengine_add_project() (game + editor for a project dir)
 assets/         config.yaml, scenes, meshes, materials, textures, shaders (every one the engine loads), fonts

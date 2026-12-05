@@ -201,8 +201,9 @@ COOPA_TEST(the_source_cap_keeps_the_strongest) {
 }
 
 COOPA_TEST(particles_are_carried_by_a_local_source_with_no_weather) {
-    // The gate this guards: particles used to require a non-zero WEATHER wind before they
-    // looked at the field at all, so a rotor in a weatherless scene moved nothing.
+    // The gate this guards: a particle system must consult the env field even when the scene
+    // has no WEATHER wind at all. Requiring a non-zero weather wind first leaves a rotor in a
+    // weatherless scene moving nothing.
     using namespace toy::particles;
     using toy::test::add_system;
     toy::test::PScene ps;

@@ -8,8 +8,9 @@ and colour it, and what "GI" actually means in this engine.
 
 ## TL;DR
 
-Edit these in [`assets/config.yaml`](../assets/config.yaml) (under `render:`
-→ `# --- Lighting & sky ---`), or per scene under `scene.settings.render` (see
+Edit these in [`assets/config.yaml`](../assets/config.yaml) (under `render:`,
+whose keys sit flat and alphabetically, with no section comments), or per
+scene under `scene.settings.render` (see
 [assets/README.md](../assets/README.md)'s "Scene settings"). All five are
 runtime tunables: the editor's Render settings apply them live, and a scene's
 overrides apply when it becomes active. A running game reads `config.yaml`
@@ -47,7 +48,7 @@ single instance to every shading path, so one config edit is guaranteed
 consistent everywhere — there's no path that could end up a different
 brightness or hue than the others by accident:
 
-1. Parsed in `src/toyengine/core/config.h` into `ToyRenderConfig::indirect`
+1. Parsed in `src/toyengine/core/config.cpp` into `ToyRenderConfig::indirect`
    (`src/toyengine/render/toy_render_config.h`), a shared
    `coopa::gfx::engine::IndirectParams` (gfxcoopa's
    `gfxcoopa/engine/render_features.h`). The same instance feeds the lighting
@@ -116,11 +117,12 @@ this is not understood: editing a scene's `sky_*` keys changes nothing and the
 render is byte-identical. The way to tell in one capture is to change the
 driving colour instead and see whether the frame follows it.
 
-Note also what `drive_sky_gradient()` currently does with the three bands: it
-sets `sky_horizon` and `sky_ground` to the *same* lifted value, because the
-gradient used to be keyed to world `+Z` and most of a curved world's visible
-sky therefore fell in the horizon band. With the hemisphere now oriented per
-fragment that compensation is obsolete, and because it leaves two of the three
+Note also what `drive_sky_gradient()` does with the three bands: it
+sets `sky_horizon` and `sky_ground` to the *same* lifted value — a
+compensation for a gradient keyed to world `+Z`, where most of a curved
+world's visible sky falls in the horizon band. The indirect diffuse hemisphere
+is oriented per fragment (`gfx_world_up()` in `toy_lighting.frag`), so that
+compensation buys nothing there, and because it leaves two of the three
 bands equal it flattens the hemisphere for every down-facing surface. Giving
 `sky_ground` a genuinely darker value is the follow-up; it is deliberately not
 done here because it changes the look of every curved-world scene.

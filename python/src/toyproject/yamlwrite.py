@@ -27,12 +27,14 @@ real change. So the format is a parameter rather than a global:
 | Helper | `-1.0` | `2/3` | Used by |
 |---|---|---|---|
 | `fmt_num` (default) | `-1.0` | `0.666667` | scenes, objects, materials, and `gen_water_grid_mesh.py`'s meshes |
-| `fmt_g6` | `-1` | `0.666667` | `tools/mesh_yaml.py`'s tile meshes |
+| `fmt_g6` | `-1` | `0.666667` | the tile meshes, and everything `write_mesh` writes -- it defaults to this |
 
 Both round to six significant digits; they differ only in whether a whole number keeps its
-`.0`. Note that `tools/mesh_yaml.py`'s docstring claims its `fmt_vec` matches
-`gen_water_grid_mesh.py` -- it does not, and the two files on disk differ accordingly
-(`[-1, -1, 0]` against `[-1.0, -1.0, 0.0]`). Pass the format the asset you are rewriting
+`.0`, and the tree genuinely holds both spellings: a mesh carries `[-1, -1, 0]` where a scene
+carries `[-1.0, -1.0, 0.0]`. `tests/test_mesh_format_is_pinned.py` holds `write_mesh` to the
+mesh spelling byte for byte against a committed reference, because the writer that produced
+every committed mesh is gone and the reference cannot be re-derived. Pass the format the asset
+you are rewriting
 already uses.
 """
 

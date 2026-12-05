@@ -36,7 +36,7 @@ switches which system streams the SAME field rather than swapping to a different
   way in both modes. A heightmap tile blends them by painted splat weights; a tiles-mode tile
   names one per face through its 4-bit surface nibble. Left empty, a tile world uses the built-in
   set (`builtin_tile_layers()` in [`tile_types.h`](tile_types.h)).
-- **The water** -- a kind (None / Ocean / Lake / River), a surface **level** (absolute metres,
+- **The water** -- a kind (None / Ocean / Lake / River / Lava), a surface **level** (absolute metres,
   exact in both modes) and a river's flow, per tile (`TileCell`/`WaterCell`). Depth is never
   stored; it is `level - ground`. See [Water](#water).
 
@@ -138,7 +138,7 @@ rounded, with dynamic bodies dropped onto it. Its header says how to switch it t
 
 | File | Purpose |
 |---|---|
-| [`tile_types.h`](tile_types.h) | The vocabulary: `TileFace` (the six sides), `TileKind` (the twelve atlas surfaces), `TileColumn`, `ChunkCoord`, and `variant_transform()` — the eight D4 orientations a piece is baked into. |
+| [`tile_types.h`](tile_types.h) | The vocabulary: `TileFace` (the six sides), `TileKind` (the sixteen atlas surfaces -- a 4-bit nibble's worth, and `k_tile_kind_count` is now exactly full), `TileColumn`, `ChunkCoord`, and `variant_transform()` — the eight D4 orientations a piece is baked into. |
 | [`tile_topology.h`](tile_topology.h) | The tile classifier: `TilePiece` (the eleven pieces a tile set is made of), `WallEnd`, `classify_quadrant()`, `classify_wall_end()`, `ColumnPad` (a chunk's columns plus a one-tile neighbour skirt), and the surface blend codes. Pure functions from a column's neighbourhood to a piece and one of eight orientations. |
 | [`tile_mesh_library.h`](tile_mesh_library.h) | `TileMeshLibrary` — bakes each tile set's pieces into all eight orientations once, **derives** their section caps, and `append_styled()`s one into a chunk's buffers with a scale, a translate and an index rebase. Geometry is **copied** out of its asset handles, so a baked library is immutable and safe for concurrent readers. |
 | [`terra_geometry.h`](terra_geometry.h) | `TerraGeometry` -- the authored shape of a `TerraData`: `tiles_x`/`tiles_y` (independent -- no forced-square rule), `tile_size`, `height_sub`/`layer_sub`, `height_step`, `height`, `chunk_tiles`. The ONE authority every plane's extent derives from. |
@@ -149,11 +149,11 @@ rounded, with dynamic bodies dropped onto it. Its header says how to switch it t
 | [`terrain_types.h`](terrain_types.h) | The vocabulary both modes share: `IRect`, `TerrainMode`, `WaterKind`, and `TerrainLayer` -- one authored surface, named the same way in either mode. |
 | [`terrain_params.h`](terrain_params.h) | `TerrainParams` -- how a tile world is cut into tiles and chunks. Passed by value, so a meshing job holds its own copy. |
 | [`terrain_water.h`](terrain_water.h) | The water operations over a field: flood, drain, settle, and the resumable `WaterSettle` a frame's budget is spent on. Shared by both modes, the editor's brush and gameplay. |
-| [`terrain_water_mesh.h`](terrain_water_mesh.h) | The water surface over a **smooth** chunk: flat at the water's level, one tile past the waterline so the ground ends it, with every corner averaged by global tile coordinate so two chunks cannot crack their shared edge. |
+| [`terrain_water_mesh.h`](terrain_water_mesh.h) | The water surface over a **smooth** chunk: flat at the water's level, `skirt_tiles` past the waterline so the ground ends it (`skirt_tiles_from_metres()` converts `TerrainParams::water_skirt_tiles`, which is metres), with every corner averaged by global tile coordinate so two chunks cannot crack their shared edge. The optional `still_lava` out-param takes a column-recorded lava surface out as its own body. |
 | [`terrain_views.h`](terrain_views.h) | Every terrain in a scene as one world-space query surface, whichever mode each is in -- what GroundProbe walks. |
-| [`terrain_sampler.h`](../mapgen/terrain_sampler.h) | `TerrainParams` (the whole tiling: tile size, height step, chunk size, view radius) and `TerrainSampler` — owns the generated `MapGraph` and answers `sample(tile_x, tile_y) -> TileColumn`. Adds the point-to-cell lookup mapcoopa has no need for: a nearest-site query over a uniform bucket index. Const after `build()`, hence concurrently readable. |
+| [`terrain_sampler.h`](../mapgen/terrain_sampler.h) | `TerrainSampler` — owns the generated `MapGraph` and answers `sample(tile_x, tile_y) -> TileColumn`. Adds the point-to-cell lookup mapcoopa has no need for: a nearest-site query over a uniform bucket index. Const after `build()`, hence concurrently readable. |
 | [`terrain_chunk.h`](terrain_chunk.h) | The mesher. `sample_chunk_columns()` reads a chunk plus a one-tile neighbour skirt; `mesh_chunk_styled()` assembles its columns into a `ChunkMeshData`; `build_chunk_collision()` turns that into a static collision mesh. Pure — no Vulkan, no Scene, no AssetManager — which is what lets it run on a worker and be tested with no device. `ChunkBuildJob` bundles one job's inputs and outputs into a single shared object. |
-| [`terrain_component.h`](terrain_component.h) | `TerrainComponent` — the scene-authored `TileTerrain` component (old name `Terrain`) (tile set, stored tiles, generator keys, tiling, collision, material) plus the long-lived state: the bake, the baked library and the chunk table, and gameplay queries (`tile_at`, `record_at`, `height_at`). Carries no per-frame logic. |
+| [`terrain_component.h`](terrain_component.h) | `TerrainComponent` — the scene-authored `TileTerrain` component, also spelled `Terrain` (tile set, stored tiles, generator keys, tiling, collision, material) plus the long-lived state: the bake, the baked library and the chunk table, and gameplay queries (`tile_at`, `record_at`, `height_at`). Carries no per-frame logic. |
 | [`tile_edit.h`](tile_edit.h) | The pure edit operations over a `TerrainField&`: `tile_raise()`, `tile_set_height()`, `tile_paint()`, `tile_smooth()`, `tile_water()` -- shared by the editor's brushes and by gameplay. (`tile_water.h` is a compatibility alias for `terrain_water.h`, below -- both spellings of the same operations.) |
 | [`terrain_generator.h`](../mapgen/terrain_generator.h) | The `generator:` block: mapcoopa's own config keys over its standard map (`coopa::maps::standard_config()`), only the differences written; older scenes' flat keys still load. |
 | [`snow_field.h`](snow_field.h) | `SnowField` — the snow trench field: a toroidal 512² grid of trench depths (unorm16, 10 cm cells) following the camera, with `stamp()` (max-combine), `refill()` and `trench_at()`. Also the CPU mirrors of the shaders' open-sky test and deep-snow height (`snow_open_sky()`, `deep_snow_depth()`). Not part of the tile world; it lives here as world-space ground state. |
@@ -217,11 +217,14 @@ A terrain's tile plane lives in a `TerraData` ([`terra_data.h`](terra_data.h)), 
 | Field | Meaning |
 |---|---|
 | `steps` | Ground height in whole steps -- under water, the bed. Authoritative with no height plane; a maintained derived cache of it otherwise (`TerraData`'s private `refresh_steps_()`) |
+| `ground_sub` | How far above `steps` the ground really sits, in 1/256 of a step (`k_sub_steps`). 0 means "exactly on the terrace", which is what every `.terra` written without it reads, so the record's last spare byte took a column's height off whole steps without the format growing. `ground_steps()` / `ground_fine()` are the readers |
 | `kinds` | Top and side surface kinds (4 bits each) |
-| `flags` | Coast, River (a channel cuts it), Road, Town |
+| `roof_steps`, `roof_top` | The underside and the walkable top of the solid ROOF over the column, in whole steps -- a cave. Meaningless unless `Roofed`; `outer_steps()` is what a neighbour reads |
+| `roof_kinds` | The roof's own top/side kinds, packed exactly as `kinds` is |
+| `flags` | Coast, River (a channel cuts it), Road, Town, Roofed (a solid roof stands over the column, `roof_steps`..`roof_top`), Spilled (more than one roof, the whole list in the span planes) |
 | `biome` | mapcoopa biome |
 | `temperature`, `moisture` | mapcoopa's 0..1 values (temperature is a static yearly mean: 0 polar, 1 equatorial), as bytes |
-| `water_kind` | `WaterKind` (None/Ocean/Lake/River), as a value -- not flag bits |
+| `water_kind` | `WaterKind` (None/Ocean/Lake/River/Lava), as a value -- not flag bits. Lava is a kind because the kind is what picks which surface a column's fluid is meshed into, and lava never shares one with water |
 | `water_level` | The water SURFACE, absolute metres (not a depth-in-steps); unused when dry |
 | `flow` | A river's downstream direction, an octant 1..8 |
 | `flow_authored` | Set when a human (or mapcoopa) wrote `flow` directly, as opposed to some future auto-derivation leaving it alone |
@@ -282,7 +285,13 @@ river stepping down a terrace slopes, with a skirt tucked under the banks. Still
 and flowing water (rivers, `u` downstream) become two `WaterBody` children of the chunk, so waves,
 depth colour, shore foam, refraction, buoyancy and caustics are the water system's. The shoreline
 is where that surface meets the bank -- the tile set's shape, rounded or square -- and the beds
-are ordinary ground, so they collide and the water does not. `water:` takes WaterBody keys.
+are ordinary ground, so they collide and the water does not. `water:` takes WaterBody keys, and
+lands on `TerrainComponent::water_look` -- including `fluid:`, so a whole world of methane, acid
+or tar is one key, carried to every chunk's body by `copy_water_settings()`. The one fluid stored
+PER TILE is lava (`WaterKind::Lava`), because it is the one that stands beside another on the same
+world: a vent's crater on an otherwise ordinary map. `build_smooth_chunk_water()`'s `still_lava`
+out-param keeps it as its own surface so its edge is the flooded tiles' outline rather than the
+chunk's, and `add_chunk_water_()` applies the Lava preset to that body alone.
 
 **The terraced shore.** `settle_water_rounding()` (above) only chooses which way a fractional
 shoreline *rounds*, and it rounds the ground's way: a dry tile beside water is raised to that
@@ -788,14 +797,16 @@ terrain pays one null compare for:
 | Seam | What a project puts there |
 |---|---|
 | [`chunk_shaper.h`](chunk_shaper.h) `ChunkShaper` | bends a chunk meshed in grid space onto the world's real shape, on the worker that meshed it |
+| [`terrain_params.h`](terrain_params.h) `TerrainParams::surface_shader` | the shader a chunk's material asks for -- a terrain parameter rather than a sixth policy virtual. Empty is the stock `terrain_styled`; a shaped terrain names a build of it that takes "up" from the per-vertex `uv.y` the shaping wrote |
+| `assets/shaders/terrain_styled.glsl` `TERRAIN_CURVED` | the shader side of the same bend: a project builds this body with the define, and `uv.y` carries "how far up it faces" instead of a height |
 | [`tile_grid.h`](tile_grid.h) `TileGrid` | the grid's own topology: neighbours, raycasts, brush clipping, which region a column is in |
 | [`terrain_system.h`](terrain_system.h) policy virtuals | `stream_()`, `order_chunks_()`, `chunk_job_priority_()`, `relief_of_()`, `after_terrains_()` -- a streaming policy of its own |
 | [`terrain_yaml.h`](terrain_yaml.h) `set_terrain_parse_hook()` | the terrain keys the engine has never heard of, and the shape they imply |
 | [`../mapgen/world_bake.h`](../mapgen/world_bake.h) `set_world_bake_hook()` | a map bake that walks a grid other than one flat square |
 | [`../env/world_frame.h`](../env/world_frame.h) + `Engine::set_world_frame_source()` | which way is up and how high up you are, for the renderer and the sky |
 
-`nullptr` throughout **is** the flat world, as `WorldFrame::radius <= 0` is -- so there is no
-`FlatChunkShaper` to pay for.
+A null shaper or grid, and an uninstalled hook, **are** the flat world, as `WorldFrame::radius
+<= 0` is -- so there is no `FlatChunkShaper` to pay for.
 
 **A project that builds a terrain in code rather than parsing one needs two more calls**, both in
 [`terrain_yaml.h`](terrain_yaml.h), because setting the component's fields is not enough and

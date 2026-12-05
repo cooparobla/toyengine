@@ -565,7 +565,7 @@ ToyRenderPipeline::MeshGather ToyRenderPipeline::gather_meshes_(uint32_t frame_s
                 continue;
             }
 
-            // No cache: one list with every caster in it, exactly as before the cache existed.
+            // No cache: one list with every caster in it.
             DirCasterListCache& cache = dir_caster_cache_[c];
             if (!config_.shadow_cull_cache_enabled) {
                 cache.filled = false;

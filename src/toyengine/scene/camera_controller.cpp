@@ -157,10 +157,7 @@ void CameraController::update_orbit_(coopa::util::Transform& t, float dt) {
         // author the one end it cares about.
         const float lo = pitch_at_min_distance_deg != kUnset ? pitch_at_min_distance_deg : pitch_deg;
         const float hi = pitch_at_max_distance_deg != kUnset ? pitch_at_max_distance_deg : pitch_deg;
-        const float t  = max_distance > min_distance
-            ? glm::clamp((distance - min_distance) / (max_distance - min_distance), 0.0f, 1.0f)
-            : 0.0f;
-        pitch_deg = glm::mix(lo, hi, t);
+        pitch_deg = glm::mix(lo, hi, zoom_curve_t_(distance));
     }
     pitch_deg = glm::clamp(pitch_deg, min_pitch_deg, max_pitch_deg);
 
@@ -255,10 +252,25 @@ float CameraController::tangent_amount_() const {
     const float hi = tangent_at_max_distance != kUnset ? tangent_at_max_distance : 0.0f;
     // Driven by the SMOOTHED distance, so the view swings with the zoom instead of snapping
     // ahead of it (pitch gets the same treatment one step later, through smoothed_pitch_deg_).
-    const float t = max_distance > min_distance
-        ? glm::clamp((smoothed_distance_ - min_distance) / (max_distance - min_distance), 0.0f, 1.0f)
+    return glm::clamp(glm::mix(lo, hi, zoom_curve_t_(smoothed_distance_)), 0.0f, 1.0f);
+}
+
+float CameraController::zoom_curve_t_(float at_distance) const {
+    // The band the two zoom-coupled curves are measured over: `zoom_curve_*_distance` when a
+    // scene (or a system fitting the rig per target) authors one, the whole zoom range
+    // otherwise. 0 is the `*_at_min_distance` end, 1 the `*_at_max_distance` one.
+    const bool banded = zoom_curve_near_distance != kUnset || zoom_curve_far_distance != kUnset;
+    if (banded) {
+        const float near_d = zoom_curve_near_distance != kUnset ? zoom_curve_near_distance : min_distance;
+        const float far_d  = zoom_curve_far_distance != kUnset ? zoom_curve_far_distance : max_distance;
+        // A collapsed band has nothing to interpolate over, and holds the max end -- the
+        // uncoupled look, which is what a target with no band wants. See the field's own doc.
+        if (far_d <= near_d) return 1.0f;
+        return glm::clamp((at_distance - near_d) / (far_d - near_d), 0.0f, 1.0f);
+    }
+    return max_distance > min_distance
+        ? glm::clamp((at_distance - min_distance) / (max_distance - min_distance), 0.0f, 1.0f)
         : 0.0f;
-    return glm::clamp(glm::mix(lo, hi, t), 0.0f, 1.0f);
 }
 
 bool CameraController::field_frame_(const glm::vec3& target, glm::mat3& out) {
@@ -333,19 +345,20 @@ void CameraController::update_first_person_(coopa::util::Transform& t, float dt)
 void CameraController::update_fly_(coopa::util::Transform& t, float dt) {
     const glm::vec3 pos = t.position();
 
-    // The axis a fly camera yaws about. On a flat world it is world +Z and every line below is
-    // what this always did; in a gravity field it is the LOCAL up at the camera.
+    // The axis a fly camera yaws about: world +Z on a flat world, and the LOCAL up at the camera
+    // in a gravity field.
     //
-    // The bug this replaces: the turn used to be written as a world Euler triple, yawing about
-    // world +Z and pitching about world +X. On a round world neither of those is anywhere near
-    // the camera's own up or right, so the view swung and rolled in directions unrelated to the
-    // screen -- the mouse moved the camera, but not toward what you were looking at.
+    // Both turns are applied about the camera's OWN axes rather than written as a world Euler
+    // triple. In a field whose up is not world +Z, world +Z and world +X are nowhere near the
+    // camera's up and right, so a world-Euler turn swings and rolls the view in directions
+    // unrelated to the screen -- the mouse moves the camera, but not toward what you are
+    // looking at.
     //
     // The pose itself is never CONVERTED, only turned. Converting it would mean reading the
     // authored Transform through whatever frame happened to exist on frame zero, and on a scene
-    // whose floating origin rebases that frame (`src/orrery`) frame zero is exactly when it is
-    // least settled. Applying deltas about the right axes needs no such reading, so a scene that
-    // aimed its fly camera with a Transform rotation keeps the shot it chose.
+    // whose floating origin rebases that frame (planetoy's `src/orrery`) frame zero is exactly
+    // when it is least settled. Applying deltas about the right axes needs no such reading, so a
+    // scene that aimed its fly camera with a Transform rotation keeps the shot it chose.
     glm::mat3 frame(1.0f);
     const bool in_field = field_frame_(pos, frame);
     const glm::vec3 up = in_field ? glm::normalize(frame[2]) : glm::vec3(0.0f, 0.0f, 1.0f);

@@ -585,8 +585,8 @@ void TerrainSystem::upload_finished_chunks_(TerrainComponent& terrain, coopa::sc
         chunk.state = ChunkState::Live;
         // Every build re-meshes, so this is current whichever branch below runs. A coarse build
         // (ChunkBuildJob::coarse_only) does not call mesh_chunk_styled() at all, but
-        // mesh_chunk_field() writes `max_steps` too -- so the horizon cull still gets this
-        // chunk's real height either way, which is what it bounds the limb margin with.
+        // mesh_chunk_field() writes `max_steps` too -- so whatever reads a chunk's height gets
+        // the real one either way, whichever branch built it.
         if (chunk.build) chunk.max_steps = chunk.build->mesh.max_steps;
         if (chunk.build && !chunk.build->collision_only) {
             // What is actually on the GPU now, rather than what the policy last asked for.
@@ -649,7 +649,7 @@ void TerrainSystem::submit_queued_chunks_(TerrainComponent& terrain, const Chunk
                     (c.stale || c.wants_collision || c.coarse != c.want_coarse))) {
             // The detail mismatch joins the same queue under the same budget and the same
             // nearest-first ordering, so a promotion near the camera naturally beats a demotion
-            // on the limb -- no second budget to tune against this one.
+            // out at the view radius -- no second budget to tune against this one.
             pending_.push_back(entry.first);
         }
     }
@@ -733,10 +733,14 @@ void TerrainSystem::create_chunk_object_(TerrainComponent& terrain, coopa::scene
     if (kept_water.empty()) {
         add_chunk_water_(terrain, *object, chunk.build->water_still, false);
         add_chunk_water_(terrain, *object, chunk.build->water_flowing, true);
+        // A divergent fluid is its own body beside the world's own: one `WaterBody` is one
+        // sheet of one fluid, so a crater's pool does not repaint the basin it sits beside.
+        add_chunk_water_(terrain, *object, chunk.build->water_still_lava, false);
         // A sump under a roof is its own body at its own level: one `WaterBody` is one sheet,
         // and the band under a roof has nothing to do with the sea's surface over it.
         add_chunk_water_(terrain, *object, chunk.build->cave_water_still, false);
         add_chunk_water_(terrain, *object, chunk.build->cave_water_flowing, true);
+        add_chunk_water_(terrain, *object, chunk.build->cave_water_still_lava, false);
     } else {
         // Re-parented, not re-built: each keeps its WaterBody, its baked query and its
         // published tile meshes, so it draws in this frame exactly as it did in the last. The
@@ -782,7 +786,7 @@ void TerrainSystem::create_chunk_object_(TerrainComponent& terrain, coopa::scene
     renderer->affects_reflection_probes = false;
     // Far chunks out of the cascades: a chunk's whole vertex count is drawn into every shadow
     // view whose frustum it touches, and the resident set reaches far past where its shadow
-    // could be seen. 0 (the default) keeps every loaded chunk in, as before.
+    // could be seen. 0 (the default) imposes no shadow-distance limit: every loaded chunk is in.
     renderer->shadow_max_distance = terrain.shadow_distance;
     renderer->set_mesh(std::move(handle));
 
@@ -849,11 +853,15 @@ void TerrainSystem::add_chunk_water_(const TerrainComponent& terrain, coopa::sce
     if (auto* parent = chunk_object.get_transform()) tc->set_parent_transform(&parent->transform());
     auto* body = object->add_component<water::WaterBody>();
     water::copy_water_settings(terrain.water_look, *body);
-    // What the body is MADE of comes from the tiles under it, not from the terrain's authored
-    // look: the fluid is stored per column, so this is the one place that reads it and it reads
-    // the same answer whether the world was just generated or loaded off disk. The scene's own
-    // `water:` block still decides everything the preset does not name.
-    if (water.lava && body->fluid != water::FluidKind::Lava) {
+    // The terrain's own `water_look` already named the fluid its seas are made of, and
+    // `copy_water_settings()` above carried it over -- so a world of methane or tar arrives
+    // here as methane or tar whether it was just generated or read off disk, by the same route
+    // its tile size and height scale arrive. What a COLUMN adds is the one fluid that stands
+    // beside another on the same world: lava, in a vent's crater on an otherwise ordinary map.
+    // That is stored per tile, so it survives a reload too, and this is the one place that
+    // reads it. The scene's own `water:` block still decides everything the preset does not
+    // name.
+    if (water.lava() && body->fluid != water::FluidKind::Lava) {
         water::apply_fluid_preset(*body, water::FluidKind::Lava);
     }
     if (water.local_frame) {

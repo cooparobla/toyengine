@@ -385,9 +385,9 @@ void QuadrantDock::draw(Context& ctx) {
     }
     reveal_ = reveal_t_ * reveal_t_ * (3.0f - 2.0f * reveal_t_);   // smoothstep
 
-    // What replaces the painted backdrop this screen used to hide the world behind: the
-    // renderer fades the whole frame toward its blurred copy in step with the reveal, so the
-    // world goes soft as the overlay arrives and comes back sharp as it leaves. Nothing to ask
+    // The world is hidden by softening it rather than by a painted backdrop: the renderer
+    // fades the whole frame toward its blurred copy in step with the reveal, so the world goes
+    // soft as the overlay arrives and comes back sharp as it leaves. Nothing to ask
     // for under reduced transparency -- the opaque panes leave none of it visible.
     set_scene_blur(reduced_transparency ? 0.0f : reveal_ * std::clamp(blur_strength_, 0.0f, 1.0f));
 

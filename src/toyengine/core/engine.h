@@ -384,9 +384,10 @@ public:
      *
      * The engine remembers what the config authored the first time something drives the
      * gradient, so restore_sky_gradient() can put it back when nothing is. `blend` of 0 is the
-     * authored gradient; 1 is `colour` at the zenith with a slight lift toward white at the
-     * horizon and ground -- the gradient's zenith is world +Z, so leaning on the horizon band
-     * is what keeps a curved world's sky from reading as a white wash away from the pole.
+     * authored gradient; 1 is `colour` at the zenith with only a SLIGHT lift toward white at
+     * the horizon and ground. A stronger lift there washes the sky out: indirect specular is
+     * keyed to world +Z, so on a world whose up is not +Z it draws most of its sky from the
+     * horizon band. See drive_sky_gradient()'s definition for which consumer reads which.
      */
     void drive_sky_gradient(float blend, const glm::vec3& colour);
 

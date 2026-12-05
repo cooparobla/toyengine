@@ -273,9 +273,10 @@ struct Builder {
 
 void build_smooth_chunk_water(const TerrainField& field, glm::ivec2 chunk, int chunk_tiles,
                               float wave_scale_river, int skirt_tiles, ChunkWaterData& still,
-                              ChunkWaterData& flowing) {
+                              ChunkWaterData& flowing, ChunkWaterData* still_lava) {
     still.clear();
     flowing.clear();
+    if (still_lava != nullptr) still_lava->clear();
     if (field.mode() != TerrainMode::Heightmap || field.empty()) return;
     const int skirt = std::max(1, skirt_tiles);
 
@@ -286,6 +287,7 @@ void build_smooth_chunk_water(const TerrainField& field, glm::ivec2 chunk, int c
 
     Builder still_b{&still, {}};
     Builder flow_b{&flowing, {}};
+    Builder lava_b{still_lava, {}};
     // One memo of shore_of() for the whole chunk: it is a pure function of the global tile and is
     // otherwise read up to nine times over per tile (once directly, and again through each of its
     // four corners' emitted()/borrow checks).
@@ -301,11 +303,21 @@ void build_smooth_chunk_water(const TerrainField& field, glm::ivec2 chunk, int c
             const WaterCell shows = shore_of(field, tile, skirt, cache);
             if (!shows.wet()) continue;
 
-            Builder& b = shows.kind == WaterKind::River ? flow_b : still_b;
-            // Lava meshes as a still surface and shares its geometry, but the body built from
-            // it has to know -- read off the field for the same reason the tile path reads it
-            // off the columns: it is stored, so it survives a reload.
-            if (shows.kind == WaterKind::Lava && b.out != nullptr) b.out->lava = true;
+            // A divergent fluid gets its own surface when the caller asks for the split, so its
+            // boundary is the flooded tiles' own outline rather than the chunk's. Read off the
+            // field for the same reason the tile path reads it off the columns: it is stored,
+            // so it survives a reload. Without the split it shares `still`'s geometry and wins
+            // that surface's `fluid_code` outright -- one body, made of one thing.
+            const bool split_lava = still_lava != nullptr && shows.kind == WaterKind::Lava;
+            Builder& b = shows.kind == WaterKind::River ? flow_b
+                       : split_lava                     ? lava_b
+                                                        : still_b;
+            if (b.out != nullptr) {
+                if (shows.kind == WaterKind::Lava) b.out->fluid_code = k_water_lava;
+                else if (b.out->fluid_code == k_water_none) {
+                    b.out->fluid_code = shows.kind == WaterKind::River ? k_water_flowing : k_water_still;
+                }
+            }
             std::uint32_t v[4];
             for (int c = 0; c < 4; ++c) {
                 const int ox = c == 1 || c == 2 ? 1 : 0;

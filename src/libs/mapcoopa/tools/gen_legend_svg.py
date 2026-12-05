@@ -43,7 +43,7 @@ SWATCH_DIR = REPO_ROOT / "assets" / "svg"
 README = REPO_ROOT / "README.md"
 """Carries the two legend tables this script rewrites in place."""
 
-BIOME_COUNT = 37
+BIOME_COUNT = 40
 """Expected `k_biome_count`. Asserted rather than inferred: finding fewer colours than
 this means the regex stopped matching partway through the array, and writing a short
 legend is worse than refusing to write one."""

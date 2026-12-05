@@ -607,11 +607,11 @@ COOPA_TEST(grading_moves_the_bed_by_millimetres_not_a_flat_metre) {
  *        remap happened to leave under it.
  *
  * `PassWater`'s flood fill gives the sea and any inlet off it the same `ocean` flag the instant
- * they touch through even one strait tile, so `assign_water_levels()` (water_levels.h) used to
- * skip carving a bed under a lagoon exactly as it skips the open sea -- correctly for the sea,
- * whose depth is the elevation pass's job, but wrongly for the lagoon, which has no bathymetry of
- * its own and so sat at whatever the rank remap happened to leave it: near a shore, barely under
- * `sea_level`, i.e. about one `height_step`.
+ * they touch through even one strait tile, so `assign_water_levels()` (water_levels.h) must not
+ * skip carving a bed under a lagoon the way it skips the open sea -- skipping is correct for the
+ * sea, whose depth is the elevation pass's job, and wrong for the lagoon, which has no bathymetry
+ * of its own and would otherwise sit at whatever the rank remap leaves it: near a shore, barely
+ * under `sea_level`, i.e. about one `height_step`.
  *
  * `ocean_enclosure()` tells the two apart by distance, in strait-widths, from the open-sea CORE a
  * morphological opening of the water mask finds -- scale-free, unlike the border-distance ratio

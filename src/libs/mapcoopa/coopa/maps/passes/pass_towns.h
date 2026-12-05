@@ -542,9 +542,11 @@ private:
      *
      * @param graph The map being generated.
      * @param center The settlement's cell.
-     * @param towns Layout parameters.
+     * @param config Supplies the town layout parameters (`config.towns`).
+     * @param plaza The cell's open centre, which plots are kept out of.
+     * @param budget How many buildings to attempt in this cell; 0 or less places none.
      * @param rng The pass's seeded generator; the sole source of randomness here.
-     * @return The placed buildings.
+     * @param buildings Receives the placed buildings, appended.
      */
     void pack_cell_(const MapGraph& graph, const MapCenter& center, const MapConfig& config,
                     const MapPlaza& plaza, int budget, std::mt19937& rng,
@@ -842,6 +844,8 @@ private:
     struct Layout {
         double building_min = 0.0;   /**< @brief Smallest footprint side. */
         double building_max = 0.0;   /**< @brief Largest footprint side. */
+        /** @brief Largest depth-to-frontage ratio a plot may be drawn at; 1 is square. */
+        double building_aspect_max = 1.0;
         double street_offset = 0.0;  /**< @brief Centreline to plot centre, across the street. */
         double street_spacing = 0.0; /**< @brief Along the street, between plots. */
         double position_jitter = 0.0;/**< @brief Random offset applied to a street-front plot. */
@@ -860,6 +864,7 @@ private:
         Layout layout;
         layout.building_min = meters_to_grid(config, towns.building_size_min_m);
         layout.building_max = meters_to_grid(config, towns.building_size_max_m);
+        layout.building_aspect_max = std::max(1.0, towns.building_aspect_max);
         layout.street_offset = meters_to_grid(config, towns.street_offset_m);
         layout.street_spacing = meters_to_grid(config, towns.street_spacing_m);
         layout.position_jitter = meters_to_grid(config, towns.position_jitter_m);
@@ -899,6 +904,8 @@ private:
                                                           layout.rotation_jitter);
         coopa::maps::UniformRealDistribution<double> pick_size(layout.building_min,
                                                          layout.building_max);
+        coopa::maps::UniformRealDistribution<double> pick_aspect(1.0,
+                                                            layout.building_aspect_max);
 
         for (const MapStreet& street : streets) {
             const double along_x = std::cos(street.bearing);
@@ -912,22 +919,26 @@ private:
                     if (static_cast<int>(buildings.size()) >= budget) {
                         return;
                     }
+                    // Frontage along the street, depth across it: a plot is a rectangle
+                    // whenever `building_aspect_max` allows one, and the depth is clamped
+                    // back into the authored size band so neither side leaves it.
                     const double size = pick_size(rng);
+                    const double depth = std::clamp(size * pick_aspect(rng),
+                                                    layout.building_min, layout.building_max);
                     const double yaw = yaw_jitter(rng);
                     MapBuilding candidate;
                     candidate.width = size;
-                    candidate.height = size;
+                    candidate.height = depth;
                     candidate.rotation = street.bearing + yaw;
 
                     // Set back by the plot's own reach across the lane, not by a
-                    // flat distance. A square of side `s` turned by `yaw` relative
-                    // to the street reaches `(s/2)(|cos| + |sin|)` across it, so a
-                    // flat offset puts every plot larger than it expected onto the
-                    // carriageway, the largest by about a metre. `street_offset`
-                    // stays as the nominal setback, so a smaller plot still sits
-                    // at it.
+                    // flat distance. A rectangle of frontage `w` and depth `d` turned by
+                    // `yaw` relative to the street reaches `(d|cos| + w|sin|)/2` across
+                    // it, so a flat offset puts every plot larger than it expected onto
+                    // the carriageway, the largest by about a metre. `street_offset`
+                    // stays as the nominal setback, so a smaller plot still sits at it.
                     const double reach =
-                        size * 0.5 * (std::abs(std::cos(yaw)) + std::abs(std::sin(yaw)));
+                        0.5 * (depth * std::abs(std::cos(yaw)) + size * std::abs(std::sin(yaw)));
                     const double offset =
                         std::max(layout.street_offset, layout.lane_clearance + reach)
                         + street.clearance;
@@ -981,6 +992,8 @@ private:
                                                           layout.rotation_jitter);
         coopa::maps::UniformRealDistribution<double> pick_size(layout.building_min,
                                                          layout.building_max);
+        coopa::maps::UniformRealDistribution<double> pick_aspect(1.0,
+                                                            layout.building_aspect_max);
 
         // Bounded: a cell too cramped to hold another building would otherwise
         // sample forever.
@@ -989,9 +1002,11 @@ private:
                 return;
             }
             const double size = pick_size(rng);
+            const double depth = std::clamp(size * pick_aspect(rng),
+                                            layout.building_min, layout.building_max);
             MapBuilding candidate;
             candidate.width = size;
-            candidate.height = size;
+            candidate.height = depth;
             candidate.point = {pick_x(rng), pick_y(rng)};
             candidate.rotation = streets.empty()
                                      ? pick_yaw(rng)

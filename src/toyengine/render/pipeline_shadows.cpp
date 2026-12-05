@@ -433,9 +433,9 @@ void ToyRenderPipeline::update_dir_shadow_matrix_(const glm::vec3& direction,
             ? std::min(config_.shadow_softness / std::max(pub.texel_world, 1e-6f), pcf_max)
             : 0.0f;
 
-        // The extended block is what every toyengine shader reads; the legacy
-        // dir_cascade_* block below keeps the first four levels for consumers compiled
-        // against the shorter std140 prefix (see light_data.h).
+        // The extended block is what every toyengine shader reads; the `dir_cascade_*`
+        // block below keeps the first four levels for consumers compiled against the
+        // shorter std140 prefix (see light_data.h).
         ubo.dir_level_matrix[c] = pub.light_space_matrix;
         ubo.dir_level_pcf_texels[c >> 2][c & 3] = pcf_texels;
         if (c < coopa::gfx::engine::data::MAX_DIR_CASCADES) {
@@ -518,7 +518,7 @@ void ToyRenderPipeline::update_dir_shadow_matrix_(const glm::vec3& direction,
     const float grid_columns =
         static_cast<float>(coopa::gfx::engine::targets::ShadowMapTarget::grid_for(cascades).first);
     ubo.dir_level_info = glm::vec4(static_cast<float>(cascades), grid_columns, inset, 0.06f);
-    // The legacy copy keeps the REAL grid and count: its consumers remap tile uv with
+    // The compatibility copy keeps the REAL grid and count: its consumers remap tile uv with
     // grid_y = ceil(count / grid_x), so a truncated count there would compute the wrong
     // tile height and sample the wrong band of the atlas.
     ubo.dir_cascade_info = ubo.dir_level_info;
@@ -656,7 +656,7 @@ void ToyRenderPipeline::record_directional_shadow_(coopa::gfx::command::CommandB
         return;
     }
 
-    // --- Uncached path: one pass over every caster per level, exactly as before ---
+    // --- Uncached path: one pass over every caster per level ---
     //
     // The atlas is cleared once by begin_directional_pass() and transitioned once after the
     // loop, so a level costs exactly its draws -- no extra render pass, barrier or variant.

@@ -37,7 +37,7 @@ public:
     /// they had inside EditorApp's body.
     friend class EditorApp;
 
-    /** @brief Draws the TileTerrain (or legacy Terrain) component `comp` of object `id`. Edits land in `comp`. */
+    /** @brief Draws the TileTerrain (or equivalent `Terrain`) component `comp` of object `id`. Edits land in `comp`. */
     EditResult draw_tile_terrain_panel_(imm::Context& ctx, ObjectId id, Node& comp, const InspectorEnv& env);
 
     /** @brief The live TerrainComponent of `id` (null when not built). */

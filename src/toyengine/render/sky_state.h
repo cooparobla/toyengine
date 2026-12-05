@@ -177,8 +177,8 @@ struct SkyFrameState {
     /// covered. On a world whose horizon is far away that lit sky is most of the hemisphere even
     /// at totality, which is why a total eclipse reads as deep twilight rather than as night.
     ///
-    /// Scales with how much air there is, so 0 (the default) is an airless world and a flat scene
-    /// alike, and the term stays exactly what it was before.
+    /// Scales with how much air there is, so 0 (the default) is an airless world and a flat
+    /// scene alike, and leaves the occluder term unlifted.
     float occluder_light_floor = 0.0f;
 
     /// One body bouncing the directional light back onto the world being shaded.

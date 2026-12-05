@@ -182,9 +182,9 @@ void main() {
 
     gfx_surface_fragment(s);
 
-    // The GEOMETRIC normal, shared by the surface layers below. No longer guarded: the burn
-    // layer is compiled into every surface (it is gated at RUNTIME on a material flag, not at
-    // compile time), so this is always live.
+    // The GEOMETRIC normal, shared by the surface layers below. Unguarded: the burn layer is
+    // compiled into every surface (it is gated at RUNTIME on a material flag, not at compile
+    // time), so this is always live.
 #ifdef GFX_SURFACE_KEEP_BACKFACE_NORMAL
     vec3 geo_n = normalize(frag_world_normal);
 #else

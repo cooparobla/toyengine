@@ -7,8 +7,9 @@ description: Create a toyengine mesh asset -- assets/meshes/<name>.yaml (vertice
 
 Mesh files are per-corner vertex arrays plus polygon index lists, in Blender's export style.
 Parser: `src/libs/gfxcoopa/gfxcoopa/engine/data/mesh.h` (`parse_unwelded_`, fan triangulation,
-tangent generation, slots, LODs). Helper library: `tools/mesh_yaml.py`. Generators to copy
-from: `tools/gen_tile_styles.py` (uses `mesh_yaml`), `tools/gen_particle_demo_assets.py`
+tangent generation, slots, LODs). Helper library: `toyproject`, the uv project in `python/`
+(`python/src/toyproject/assets/mesh.py`). Generators to copy
+from: `tools/gen_tile_styles.py` (uses `toyproject`), `tools/gen_particle_demo_assets.py`
 (lathe, flat shading, triangulating writer), `tools/gen_water_grid_mesh.py` (grid),
 `tools/gen_animation_demo_scene.py` (skinned tube with weights).
 
@@ -78,12 +79,13 @@ sits under (or on) the object carrying the `Rig`. See
 1. **Simple shape (< ~30 corners)**: write the YAML by hand, mirroring `cube.yaml` /
    `src/tests/fixtures/scenes/kitchen_sink/meshes/pillar.yaml`.
 2. **Anything procedural**: write a generator `tools/gen_<thing>.py` (standard library only --
-   system python has no numpy) using `tools/mesh_yaml.py`:
+   system python has no numpy) using `toyproject`, run through `uv run --project python`:
    ```python
-   import mesh_yaml
-   mesh_yaml.write_mesh(path, verts, faces, uvs, normals=None, tangents=None)
+   from toyproject import Mesh, perpendicular_tangents, write_mesh
+   write_mesh(path, verts, faces, uvs, normals=None, tangents=None)
+   # or build a Mesh and call .write(project, name) / .write_to(path)
    # smooth normals by default; for flat shading unweld first (see flat_shaded() in
-   # gen_particle_demo_assets.py); pass mesh_yaml.perpendicular_tangents(normals) if any
+   # gen_particle_demo_assets.py); pass perpendicular_tangents(normals) if any
    # normal can point along +-X
    ```
    Commit the generator alongside the mesh so it can be regenerated.

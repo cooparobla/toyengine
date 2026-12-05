@@ -123,8 +123,8 @@ private:
      * address. Keying on the component would hand the rebuilt painter the old painter's cache
      * one keystroke and throw a good cache away the next. The set outlives every rebuild (it
      * lives in the `InstanceSetStore`), so its uid is the identity that actually means "this
-     * painter" -- and keying on it means a keystroke no longer costs a chunk rebuild or a
-     * round of collider churn either.
+     * painter" -- and keying on it means a keystroke costs neither a chunk rebuild nor a
+     * round of collider churn.
      */
     struct Painted {
         InstanceRenderCache cache;

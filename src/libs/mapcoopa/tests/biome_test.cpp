@@ -44,7 +44,7 @@ COOPA_TEST(classify_biome_table) {
     ASSERT_TRUE(classify_biome(0.5, 0.5, 0.1, true, false, false) == Biome::Ice);
     ASSERT_TRUE(classify_biome(0.05, 0.5, 0.1, true, false, false) == Biome::Ice);
 
-    // Wetlands are *land* now: low, wet ground beside the water rather than the water itself.
+    // Wetlands are *land*: low, wet ground beside the water, never a water cell itself.
     ASSERT_TRUE(classify_biome(0.05, 0.9, 0.5, false, false, false) == Biome::Marsh);
     ASSERT_TRUE(classify_biome(0.05, 0.9, 0.9, false, false, false) == Biome::Swamp);
     ASSERT_TRUE(classify_biome(0.05, 0.9, 0.3, false, false, false) == Biome::BorealWetland);
@@ -191,6 +191,80 @@ COOPA_TEST(glacial_profile_freezes_the_world_through) {
     ASSERT_TRUE(glacial(0.9, 0.3) == Biome::Glacier);   // glacier heights
     ASSERT_TRUE(glacial(0.5, 0.3) == Biome::Snow);      // snowfields between
     ASSERT_TRUE(glacial(0.5, 0.8) == Biome::Bare);      // rock only where warmest
+}
+
+COOPA_TEST(cryogenic_profile_keeps_its_liquid_and_sorts_its_ground_by_fallout) {
+    const auto cryo = [](double elevation, double temperature, bool water, bool ocean) {
+        return classify_biome(elevation, 0.0, temperature, water, ocean, false,
+                              BiomeProfile::Cryogenic);
+    };
+    // The branch that separates this profile from `Glacial`, and the reason it cannot simply be
+    // Glacial turned colder: a basin here holds a liquid that is stable at this temperature, so
+    // it stays a basin. Glacial would have frozen both of these into ice at their own surface.
+    ASSERT_TRUE(cryo(0.1, 0.1, true, true) == Biome::Ocean);
+    ASSERT_TRUE(cryo(0.1, 0.1, true, false) == Biome::Lake);
+
+    // Dry ground, sorted by what settles on it. The coldest keeps volatile frost whatever its
+    // height, the heights are scoured back to the ice they are made of, and everything else is
+    // the organic fallout that gives the world its colour.
+    ASSERT_TRUE(cryo(0.1, 0.1, false, false) == Biome::NitrogenFrost);   // the caps
+    ASSERT_TRUE(cryo(0.9, 0.1, false, false) == Biome::NitrogenFrost);   // cold beats height
+    ASSERT_TRUE(cryo(0.9, 0.6, false, false) == Biome::IceBedrock);      // scoured heights
+    ASSERT_TRUE(cryo(0.4, 0.6, false, false) == Biome::TholinDune);      // the dune seas
+    ASSERT_TRUE(cryo(0.1, 0.6, false, false) == Biome::TholinDune);      // and the lows
+
+    // None of the three is habitable, and none of them is reachable any other way.
+    ASSERT_TRUE(biome_habitability(Biome::TholinDune) == 0.0);
+    ASSERT_TRUE(biome_habitability(Biome::IceBedrock) == 0.0);
+    ASSERT_TRUE(biome_habitability(Biome::NitrogenFrost) == 0.0);
+}
+
+COOPA_TEST(infernal_profile_sorts_by_height_because_heat_tells_it_nothing) {
+    const auto infernal = [](double elevation, double temperature) {
+        return classify_biome(elevation, 0.0, temperature, false, false, false,
+                              BiomeProfile::Infernal);
+    };
+    // The distinction from `Barren`, which is the profile this would otherwise be: air thick
+    // enough to carry heat everywhere leaves a nearly flat temperature field, so ELEVATION has
+    // to do the sorting. The same height gives the same ground whether it is the hottest part
+    // of the world or the coolest.
+    ASSERT_TRUE(infernal(0.1, 0.2) == Biome::SaltFlat);   // the lows baked out
+    ASSERT_TRUE(infernal(0.1, 0.9) == Biome::SaltFlat);   // and heat does not change that
+    ASSERT_TRUE(infernal(0.9, 0.2) == Biome::Bare);       // the heights keep their rock
+    ASSERT_TRUE(infernal(0.9, 0.9) == Biome::Bare);
+    ASSERT_TRUE(infernal(0.5, 0.5) == Biome::BasaltPlain);  // the resurfaced middle
+    ASSERT_TRUE(infernal(0.5, 0.9) == Biome::Scorched);     // the hottest ground still shows
+
+    // A basin on a world whose water boiled off is the salt it left, not a sea -- the opposite
+    // of `Cryogenic`, where a basin keeps its liquid, and of `Glacial`, where it freezes.
+    ASSERT_TRUE(classify_biome(0.1, 0.0, 0.5, true, true, false, BiomeProfile::Infernal)
+                == Biome::SaltFlat);
+}
+
+COOPA_TEST(sooty_profile_is_dark_at_every_elevation_and_keeps_its_lakes) {
+    const auto sooty = [](double elevation, double temperature, bool water, bool ocean) {
+        return classify_biome(elevation, 0.0, temperature, water, ocean, false,
+                              BiomeProfile::Sooty);
+    };
+    // The two things `Barren` -- the profile this would otherwise be -- gets wrong on a world
+    // coated in its own soot. First: a basin here holds a liquid that is stable at this
+    // surface's temperature, so it stays a basin rather than freezing at its own surface.
+    ASSERT_TRUE(sooty(0.1, 0.5, true, true) == Biome::Ocean);
+    ASSERT_TRUE(sooty(0.1, 0.5, true, false) == Biome::Lake);
+
+    // Second: NOTHING it returns is bright. `Barren` crowns its heights with `Bare`, which bakes
+    // to pale stone and makes half such a world white; every surface below bakes to basalt or
+    // ash. That is the whole content of this profile, so it is what the test says.
+    for (double elevation : {0.05, 0.3, 0.6, 0.85, 0.99}) {
+        for (double temperature : {0.1, 0.5, 0.75, 0.95}) {
+            const Biome biome = sooty(elevation, temperature, false, false);
+            ASSERT_TRUE(biome == Biome::Scorched || biome == Biome::VolcanicField ||
+                        biome == Biome::BasaltPlain);
+        }
+    }
+    ASSERT_TRUE(sooty(0.9, 0.5, false, false) == Biome::Scorched);      // scoured heights
+    ASSERT_TRUE(sooty(0.4, 0.9, false, false) == Biome::VolcanicField); // the warm middle
+    ASSERT_TRUE(sooty(0.4, 0.3, false, false) == Biome::BasaltPlain);   // and the plain
 }
 
 COOPA_TEST(temperate_profile_is_untouched_by_the_new_set) {

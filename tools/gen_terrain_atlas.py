@@ -62,6 +62,12 @@ KINDS = [
     # moment it fell into shadow.
     ("lava", (46, 30, 28), 0.80, 1.0),
     ("basalt", (54, 50, 56), 0.88, 0.0),
+    # Organic sludge precipitated out of a hazy sky and blown into dunes -- the sand of a world
+    # whose chemistry is carbon rather than silicon. Warm and dark, so a dune field reads brown
+    # against bare ice rather than beige against it.
+    # The SIXTEENTH and last that fits: TerraCell::kinds packs top and side into one byte, four
+    # bits each, so a seventeenth would wrap on its way into the ground. See k_tile_kind_count.
+    ("tholin", (150, 96, 54), 0.93, 0.0),
 ]
 """One entry per toy::world::TileKind, IN ENUM ORDER. See this module's docstring.
 

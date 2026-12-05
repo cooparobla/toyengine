@@ -1,7 +1,7 @@
 /**
  * @file biome.h
  * @brief The Whittaker biome taxonomy, its stable string names, and the
- *        elevation x moisture classifier that assigns one to a map cell.
+ *        temperature x elevation x moisture classifier that assigns one to a map cell.
  */
 
 #ifndef COOPA_MAPS_BIOME_H
@@ -21,13 +21,14 @@ namespace maps {
  *
  * The set and the thresholds that produce it come from Amit Patel's
  * *Polygonal Map Generation* -- a coarse Whittaker diagram indexed by
- * elevation and moisture, with water, lake and coast handled as special cases
- * before the diagram is consulted.
+ * temperature, elevation and moisture. Water, lake and coast cells, and every
+ * `BiomeProfile` other than `Temperate`, are handled as special cases before
+ * the diagram is consulted.
  *
  * Stored as an enum rather than a `std::string`: the renderer looks a colour up
- * per cell per frame, and a string compare chain of twenty `==` tests would be
- * the hot path of that loop. The
- * strings survive as `biome_name()` for serialisation only.
+ * per cell per frame, and a string compare chain of `k_biome_count` `==` tests
+ * would be the hot path of that loop. The strings are `biome_name()`'s, for
+ * serialisation only.
  */
 enum class Biome {
     Ocean,
@@ -70,11 +71,18 @@ enum class Biome {
     Regolith,
     BasaltPlain,
     LavaField,
-    SulfurFlat
+    SulfurFlat,
+    // The cryogenic set, reached only through `BiomeProfile::Cryogenic`. A world this cold has
+    // no soil and no life, so what covers it is sorted by what FALLS on it and what is scoured
+    // bare: organic haze fallout in the lows, water ice where the wind has stripped it, and
+    // frozen volatiles wherever the ground never warms.
+    TholinDune,
+    IceBedrock,
+    NitrogenFrost
 };
 
 /** @brief Number of distinct `Biome` values; the size of any biome-indexed table. */
-inline constexpr std::size_t k_biome_count = 37;
+inline constexpr std::size_t k_biome_count = 40;
 
 /**
  * @enum BiomeProfile
@@ -93,11 +101,44 @@ enum class BiomeProfile {
     Temperate,
     Barren,
     Volcanic,
-    Glacial
+    Glacial,
+    /**
+     * @brief Cold enough that the liquid is not water and the bedrock is.
+     *
+     * Not `Glacial` turned down. A glacial world is a water world that froze, so its classifier
+     * ends every basin in ice; this one is a world whose seas are a liquid that water cannot
+     * compete with, standing on ground made of the ice a glacial world's seas became. So the
+     * water branch goes the other way here -- a basin stays LIQUID -- and the land is sorted by
+     * what settles on it rather than by what grows.
+     */
+    Cryogenic,
+    /**
+     * @brief Baked: a surface where the water left and the heat never does.
+     *
+     * Not `Barren` turned up. A barren world is cold rock under vacuum, sorted by what the sun
+     * reaches; this one is under air thick enough to carry heat everywhere, so TEMPERATURE
+     * barely sorts it at all and elevation does the work -- the lows bake out to salt pans, the
+     * middle ground is lava-plain basalt, and only the heights keep bare rock. A basin here is
+     * not water, it is where water used to be.
+     */
+    Infernal,
+    /**
+     * @brief A surface made of the same dark stuff as the lakes standing on it.
+     *
+     * Not `Barren` with a different palette, and the difference is the water branch. `Barren`
+     * ends every basin frozen, because a world with no air keeps no liquid; here the liquid is a
+     * heavy hydrocarbon that is perfectly stable at this surface's temperature, so a basin stays
+     * LIQUID -- the same argument `Cryogenic` makes about methane, about a different liquid.
+     *
+     * Every land surface it returns is dark by construction. There is no bright-heights row,
+     * because the thing being sorted is not how much sun a slope gets but how thick a deposit
+     * covering the whole world is, and the heights are where it is thinnest rather than absent.
+     */
+    Sooty
 };
 
 /** @brief Number of distinct `BiomeProfile` values. */
-inline constexpr std::size_t k_biome_profile_count = 4;
+inline constexpr std::size_t k_biome_profile_count = 7;
 
 /** @brief Maps a profile to its serialisation name. */
 inline std::string_view biome_profile_name(BiomeProfile profile) {
@@ -106,6 +147,9 @@ inline std::string_view biome_profile_name(BiomeProfile profile) {
         case BiomeProfile::Barren:    return "barren";
         case BiomeProfile::Volcanic:  return "volcanic";
         case BiomeProfile::Glacial:   return "glacial";
+        case BiomeProfile::Cryogenic: return "cryogenic";
+        case BiomeProfile::Infernal:  return "infernal";
+        case BiomeProfile::Sooty:     return "sooty";
     }
     return "temperate";
 }
@@ -137,12 +181,14 @@ inline constexpr double k_biome_frigid = 0.2;
 inline constexpr double k_biome_cold = 0.4;
 /** @brief Temperature above which the land is tropical. */
 inline constexpr double k_biome_warm = 0.68;
-/** @brief Temperature above which shores grow mangrove and lakes become swamp. */
+/** @brief Temperature above which shores grow mangrove and wet basin ground becomes swamp. */
 inline constexpr double k_biome_tropical = 0.72;
 
-/** @brief Elevation bands separating the alpine, montane and lowland rows of the diagram. */
+/** @brief Elevation above which the diagram takes its alpine row. */
 inline constexpr double k_biome_alpine_elevation = 0.8;
+/** @brief Elevation above which the diagram takes its montane row; below it, the lowland row. */
 inline constexpr double k_biome_montane_elevation = 0.6;
+/** @brief A lowland reference height. The diagram's rows branch on the two bands above only. */
 inline constexpr double k_biome_lowland_elevation = 0.3;
 
 /**
@@ -194,6 +240,9 @@ inline std::string_view biome_name(Biome biome) {
         case Biome::BasaltPlain:              return "basalt_plain";
         case Biome::LavaField:                return "lava_field";
         case Biome::SulfurFlat:               return "sulfur_flat";
+        case Biome::TholinDune:               return "tholin_dune";
+        case Biome::IceBedrock:               return "ice_bedrock";
+        case Biome::NitrogenFrost:            return "nitrogen_frost";
     }
     return "ocean";
 }
@@ -201,9 +250,9 @@ inline std::string_view biome_name(Biome biome) {
 /**
  * @brief Resolves a serialisation name back to its biome.
  *
- * Accepts `temperate_decidious_forest` as well as the correctly spelled
- * `temperate_deciduous_forest`: the original generator misspelled it, and maps
- * saved by that version should still load.
+ * Accepts `temperate_decidious_forest` as an on-disk alias of the correctly
+ * spelled `temperate_deciduous_forest`, so a map file carrying the misspelling
+ * still loads.
  *
  * @param name A name previously produced by `biome_name()`.
  * @return The matching biome, or `Biome::Ocean` if the name is unknown.
@@ -279,7 +328,14 @@ inline double biome_habitability(Biome biome) {
         case Biome::Regolith:
         case Biome::BasaltPlain:
         case Biome::LavaField:
-        case Biome::SulfurFlat:               return 0.0;
+        case Biome::SulfurFlat:
+        // Nor on ground whose liquid is not water. These three are listed rather than left to
+        // the fallthrough so the switch stays exhaustive: a biome with no case here is silently
+        // uninhabitable, which is the right answer for exactly these and the wrong one for a
+        // biome somebody forgets.
+        case Biome::TholinDune:
+        case Biome::IceBedrock:
+        case Biome::NitrogenFrost:            return 0.0;
     }
     return 0.0;
 }
@@ -318,27 +374,6 @@ struct BiomeSample {
 };
 
 /**
- * @brief Classifies a point or cell from its terrain state and climate.
- *
- * Water state wins over climate: an ocean cell is `Ocean` at any latitude, an
- * inland water cell is `Ice` or `Lake` and never anything else, and a land cell
- * touching the ocean is a shore. Only the remaining interior land consults the climate
- * diagram.
- *
- * That diagram is three-dimensional -- temperature, then elevation, then
- * moisture. Temperature comes first because latitude is the strongest control
- * on what grows: the same height and rainfall give taiga at the pole and rain
- * forest at the equator. Classifying on elevation and moisture alone, as the
- * original did, left a third of the table unreachable and put deserts at the
- * pole.
- *
- * Lives here rather than inside the biome pass so it can be exercised directly
- * on a table of inputs, without building a whole map to reach it.
- *
- * @param sample The point's terrain state and climate; see `BiomeSample`.
- * @return The assigned biome.
- */
-/**
  * @brief What a frozen profile's water is where something under it is melting the crust.
  *
  * A glacial or airless world's water is ice everywhere, with one exception worth naming: a live
@@ -353,6 +388,26 @@ inline Biome thawed_(const BiomeSample& sample) {
     return sample.is_ocean ? Biome::Ocean : Biome::Lake;
 }
 
+/**
+ * @brief Classifies a point or cell from its terrain state and climate.
+ *
+ * Water state wins over climate: an ocean cell is `Ocean` at any latitude, an
+ * inland water cell is `Ice` or `Lake` and never anything else, and a land cell
+ * touching the ocean is a shore. Only the remaining interior land consults the climate
+ * diagram.
+ *
+ * That diagram is three-dimensional -- temperature, then elevation, then
+ * moisture. Temperature comes first because latitude is the strongest control
+ * on what grows: the same height and rainfall give taiga at the pole and rain
+ * forest at the equator. Elevation and moisture alone leave a third of the
+ * table unreachable and put deserts at the pole.
+ *
+ * Lives here rather than inside the biome pass so it can be exercised directly
+ * on a table of inputs, without building a whole map to reach it.
+ *
+ * @param sample The point's terrain state and climate; see `BiomeSample`.
+ * @return The assigned biome.
+ */
 inline Biome classify_biome(const BiomeSample& sample) {
     const double elevation = sample.elevation;
     const double moisture = sample.moisture;
@@ -381,6 +436,57 @@ inline Biome classify_biome(const BiomeSample& sample) {
         if (temperature > 0.78) return Biome::VolcanicField;
         if (temperature > 0.45) return Biome::BasaltPlain;
         return Biome::SulfurFlat;
+    }
+
+    // --- Cryogenic: a world whose seas are not water and whose bedrock is ----------------
+    // Three land surfaces, sorted by what arrives on the ground rather than by what grows in
+    // it. The haze that gives this world its sky is also the thing that colours it: it rains
+    // out as organic sludge, drifts into dune fields, and is stripped off the heights by the
+    // same wind that piled it. There is no fourth "plain" surface because on a world coated in
+    // its own fallout a plain and a dune field are made of the same stuff.
+    //
+    // The water branch is the one that separates this from `Glacial`: a basin here holds a
+    // liquid that is perfectly stable at this temperature, so it must NOT go through
+    // `thawed_()`, whose whole job is to keep a frozen world's water frozen. Freezing a methane
+    // sea does not give a colder sea, it gives a missing one.
+    if (sample.profile == BiomeProfile::Cryogenic) {
+        if (sample.is_water) return sample.is_ocean ? Biome::Ocean : Biome::Lake;
+        // The caps, and they are volatile frost rather than the bedrock showing through.
+        if (temperature < 0.25) return Biome::NitrogenFrost;
+        // Scoured: the heights keep nothing loose, so the ice they are made of is what you see.
+        if (elevation > 0.72) return Biome::IceBedrock;
+        return Biome::TholinDune;
+    }
+
+    // --- Infernal: baked, and sorted by height rather than by heat ------------------------
+    // The air on a world like this carries heat from its day side to its night side and from its
+    // equator to its poles, so the temperature field is nearly flat and tells you almost nothing
+    // about where you are. What is left to sort the ground is ELEVATION: the lows bake out to
+    // salt and sulphate pans, the plains are the basalt the resurfacing left, and the heights --
+    // the only ground that is genuinely cooler -- keep bare rock.
+    if (sample.profile == BiomeProfile::Infernal) {
+        // A basin, on a world whose water boiled off: the salt it left behind, not a sea.
+        if (sample.is_water || elevation < 0.22) return Biome::SaltFlat;
+        if (elevation > 0.80) return Biome::Bare;
+        // The hottest ground still shows, it is just not what draws the map.
+        if (temperature > 0.82) return Biome::Scorched;
+        return Biome::BasaltPlain;
+    }
+
+    // --- Sooty: dark at every elevation ---------------------------------------------------
+    // The one profile with no bright row in it. Its ground is basalt under a deposit of the same
+    // soot its sky is made of, so what elevation sorts is how deep that deposit lies rather than
+    // what is underneath it: the heights are scoured back to ash, the warm middle is open
+    // volcanic field, and everything else is the basalt plain.
+    //
+    // The water branch, like `Cryogenic`'s and unlike `Barren`'s, does NOT go through
+    // `thawed_()`: the lakes are tar at a temperature tar is liquid at, and freezing them would
+    // not give colder lakes but missing ones.
+    if (sample.profile == BiomeProfile::Sooty) {
+        if (sample.is_water) return sample.is_ocean ? Biome::Ocean : Biome::Lake;
+        if (elevation > 0.80) return Biome::Scorched;
+        if (temperature > 0.70) return Biome::VolcanicField;
+        return Biome::BasaltPlain;
     }
 
     // --- Glacial: frozen through --------------------------------------------------------
@@ -500,8 +606,8 @@ inline Biome classify_biome(const BiomeSample& sample) {
  * @brief `classify_biome()` from cell-level state, where the shore is a flag.
  *
  * What `PassBiomes` calls: a coast cell is the whole shore band at full
- * strength, exactly the classification every map before the graded shore
- * existed was built on.
+ * strength (`shore = 1`, `relief_m = 0`), rather than a graded distance into
+ * it.
  *
  * @param elevation Normalised land-relative height in `[0, 1]`.
  * @param moisture Normalised wetness in `[0, 1]`.
@@ -510,6 +616,8 @@ inline Biome classify_biome(const BiomeSample& sample) {
  * @param is_ocean True if the cell is connected to the map border by water.
  * @param is_coast True if the cell is land bordering an ocean cell.
  * @param profile Which diagram classifies the land; see `BiomeProfile`.
+ * @param warmth Heat reaching the cell from below in `[0, 1]`, which thaws a frozen
+ *        profile's water; see `thawed_()`. 0 on every map that sets no volcano warmth.
  * @return The assigned biome.
  */
 inline Biome classify_biome(double elevation, double moisture, double temperature,

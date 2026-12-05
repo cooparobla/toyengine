@@ -25,7 +25,7 @@
 #include <gfx/sky.glsl>
 #include <gfx/fog_types.glsl>
 
-/// Fog modes (GfxFogBlock::density.x). LINEAR is the legacy distance ramp.
+/// Fog modes (GfxFogBlock::density.x). LINEAR is a plain distance ramp.
 #define GFX_FOG_MODE_LINEAR 0.0
 #define GFX_FOG_MODE_EXP    1.0
 

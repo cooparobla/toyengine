@@ -824,10 +824,17 @@ private:
                         break;
                     default: {   // Composite
                         const WaterSample w = field->at(center, p);
+                        // What is STANDING on the ground, not what the ground is: a biome says
+                        // the latter, so a lava lake and a sea are both `Ocean` to the
+                        // classifier and both used to come out the ocean's blue. The fluid is
+                        // per point and already in the sample, so it costs a lookup to honour.
                         if (w.kind == WaterKind::River) {
-                            color = palette.river_color;
+                            color = w.fluid == SurfaceFluid::Water ? palette.river_color
+                                                                  : palette.fluid_color(w.fluid);
                         } else if (w.wet()) {
-                            color = palette.color_for(center.water ? center.biome : Biome::Ocean);
+                            color = w.fluid == SurfaceFluid::Water
+                                        ? palette.color_for(center.water ? center.biome : Biome::Ocean)
+                                        : palette.fluid_color(w.fluid);
                         } else {
                             const double land = land_height(config, w.ground);
                             color = biome_color_(graph, center, config, palette)
@@ -1132,9 +1139,12 @@ private:
             }
         }
 
+        const glm::vec3 river_ink = config.surface_fluid == SurfaceFluid::Water
+                                        ? palette.river_color
+                                        : palette.fluid_color(config.surface_fluid);
         for (const MapRiver& river : graph.rivers) {
             stroke_river_(image, graph, river, config,
-                          [&palette](const MapCorner&) { return palette.river_color; },
+                          [&river_ink](const MapCorner&) { return river_ink; },
                           slice.band);
         }
         draw_roads_(image, graph, config, palette, slice.band);
@@ -1308,10 +1318,19 @@ private:
         std::vector<MapPoint> empty_;
     };
 
-    /** @brief A cell's biome colour, tinted by its region when the config asks for it. */
+    /**
+     * @brief A cell's biome colour, tinted by its region when the config asks for it.
+     *
+     * A flooded cell takes the colour of what is standing in it rather than of the biome under
+     * it, for the reason the composite's per-pixel branch does: a biome says what the ground is
+     * made of and cannot say what covers it, so every basin on a map filled with something
+     * other than water used to come out the ocean's blue.
+     */
     static glm::vec3 biome_color_(const MapGraph& graph, const MapCenter& center,
                                   const MapConfig& config, const BiomePalette& palette) {
-        glm::vec3 color = palette.color_for(center.biome);
+        glm::vec3 color = center.water && config.surface_fluid != SurfaceFluid::Water
+                              ? palette.fluid_color(config.surface_fluid)
+                              : palette.color_for(center.biome);
         if (config.show_regions && center.region != k_invalid_id
             && static_cast<std::size_t>(center.region) < graph.regions.size()) {
             // Tint rather than replace: a political map that hides the terrain
@@ -1369,25 +1388,6 @@ private:
                                   + (k_elevation_shade_max - k_elevation_shade_min) * clamped);
     }
 
-    /**
-     * @brief Extracts the height raster and box-blurs it, for shading only.
-     *
-     * The blur is what removes the cell faceting. Elevation inside a cell is
-     * interpolated from that cell's own corners, so the surface is continuous
-     * across a shared edge but its *slope* is not -- and a hillshade is a
-     * function of slope, so every cell boundary shows up as a crease. Widening
-     * the gradient stencil alone only softens it; smoothing the field first
-     * removes it, and the terrain-scale relief survives because the blur is a
-     * fraction of a cell while the landforms are many cells across.
-     *
-     * Separable, two passes with a running sum, so cost is linear in pixels
-     * rather than in the square of the radius. The blurred field is never
-     * written out -- the elevation layer on disk is the unsmoothed original.
-     *
-     * @param source The rendered elevation layer.
-     * @param radius Box radius in pixels.
-     * @return The smoothed single-channel field.
-     */
     /**
      * @brief How wide a blur `elevation_blend = 1` asks for, in cells.
      *
@@ -1649,6 +1649,25 @@ private:
         }
     }
 
+    /**
+     * @brief Extracts the height raster and box-blurs it, for shading only.
+     *
+     * The blur is what removes the cell faceting. Elevation inside a cell is
+     * interpolated from that cell's own corners, so the surface is continuous
+     * across a shared edge but its *slope* is not -- and a hillshade is a
+     * function of slope, so every cell boundary shows up as a crease. Widening
+     * the gradient stencil alone only softens it; smoothing the field first
+     * removes it, and the terrain-scale relief survives because the blur is a
+     * fraction of a cell while the landforms are many cells across.
+     *
+     * Separable, two passes with a running sum, so cost is linear in pixels
+     * rather than in the square of the radius. The blurred field is never
+     * written out -- the elevation layer on disk is the unsmoothed original.
+     *
+     * @param source The rendered elevation layer.
+     * @param radius Box radius in pixels.
+     * @return The smoothed single-channel field.
+     */
     static HeightField smoothed_height_(const Image& source, int radius) {
         HeightField field;
         field.width = source.width;

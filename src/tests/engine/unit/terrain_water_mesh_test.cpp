@@ -358,8 +358,8 @@ COOPA_TEST(neighbouring_chunks_agree_on_their_shared_edge) {
     // ground-aware corner is most likely to disagree between two chunks, so that is what has to
     // be proven, not a corner deep in open water that never consulted the ground at all.
     flood(f, 5, 2, 8, 6, 4.0f, WaterKind::Lake);
-    // A visible step per tile of x: with the ramp bug fixed, a corner's level no longer picks up
-    // extra slope from a ground-driven tuck (the surrounding ground here is well above every
+    // A visible step per tile of x: a corner's level picks up no extra slope from a
+    // ground-driven tuck (the surrounding ground here is well above every
     // level, so none of these corners are tucked at all) -- the ONLY source of slope left is the
     // water's own level varying by tile, so that has to be large enough on its own to prove this
     // test's point.

@@ -30,7 +30,7 @@ COOPA_TEST(world_generator_previews_generates_and_undoes) {
         return Node(app.document().find(id)->at("components").as_seq()[static_cast<std::size_t>(ci)]);
     };
     {
-        // A small world, written the old way (flat keys), as an older scene would have it.
+        // A small world, written with the flat generator keys rather than a `generator:` block.
         Node comp = component();
         comp["grid_size"] = Node(static_cast<int64_t>(24));
         comp["tiles_per_grid_unit"] = Node(static_cast<int64_t>(2));

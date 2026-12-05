@@ -408,13 +408,12 @@ COOPA_TEST(pose_mode_draws_and_picks_bones) {
  *        display -- a styled bone follows the Origins overlay. Bone can never be reached
  *        without an Animator above the object.
  */
-// Two former tests here (bone_is_an_animator_rigs_default, bone_reaches_through_a_scene_placed_
-// instance) covered the Bone OriginStyle defaulting on at or under an Animator. That default is
-// gone: a rig's actual bones are toy::rig::Rig bones now, not SceneObjects, so a Transform has
-// nothing left to style as one -- which is the fix for the bug that motivated removing it (an IK
-// target empty, an attach socket, or any other mesh-less object near an Animator used to sprout
-// a clickable bone glyph of its own). Pose mode's own bone display (pose_mode_draws_and_picks_
-// bones, above) is unaffected -- it never depended on this default.
+// The Bone OriginStyle does NOT default on at or under an Animator, and nothing here covers
+// such a default: a rig's actual bones are toy::rig::Rig bones, not SceneObjects, so a
+// Transform has nothing to style as one. A default like that gives an IK target empty, an
+// attach socket, or any other mesh-less object near an Animator a clickable bone glyph of its
+// own. Pose mode's own bone display (pose_mode_draws_and_picks_bones, above) does not depend
+// on it.
 
 /** @brief "Origins" shows and hides them; "Cameras / Lights" is a separate toggle. */
 COOPA_TEST(the_origins_toggle_is_what_hides_them) {

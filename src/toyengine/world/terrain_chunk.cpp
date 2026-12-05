@@ -86,7 +86,7 @@ namespace {
  * elevation field all land on the same quantised height -- those bands line up into ribs that
  * read as a grain combed across the ground. Tilting emits no band at all. A tile is one quad
  * whatever its neighbours do, so gentle ground costs LESS than the terraced mesher's stamped
- * quadrants, and the drop that used to be a rib is simply the slope of the quad.
+ * quadrants, and the drop a band would stamp into a rib is simply the slope of the quad.
  *
  * A terrace boundary -- two columns whose whole `steps` differ -- is still a hard wall, so a
  * cliff stays a cliff and the world keeps its blocky read. Only the sub-step part is smoothed.
@@ -484,7 +484,24 @@ void mesh_chunk_styled(const ColumnPad& pad, const TileMeshLibrary& library,
                         // Flushing rather than breaking is what splits the wall into the two runs
                         // it should always have been: one from this column's top down to the
                         // roof, and one from the roof's underside down to the cave floor.
-                        if (solid_at(pad, nb, cell)) {
+                        //
+                        // But `solid_at()` answers in WHOLE cells, which is the right question
+                        // for a roof and the wrong one for a sub-step lift. A neighbour solid
+                        // "at cell k" carries its own surface part way UP that cell, and this
+                        // column's lift raises its cell k above it -- so a band of open air is
+                        // left between the two surfaces, and the integer answer says to skip the
+                        // one cell that would close it. `wall_lowest_cell()` already walks one
+                        // cell further down for exactly this case; this is its other half, and
+                        // without both the extra cell is computed and then thrown away.
+                        //
+                        // Measured on a busy sub-step pad: columns 3+148/256 and 4+240/256 side
+                        // by side left 3.578 to 3.938 open, which a ray tilted 25 degrees went
+                        // straight through. Rays straight DOWN never find it -- the band is a
+                        // vertical slot -- which is why it survived the from-above sweep.
+                        const bool lifted_clear =
+                            cell < nb.steps &&
+                            (cell + 1) * k_sub_steps + col.sub > nb.fine();
+                        if (solid_at(pad, nb, cell) && !lifted_clear) {
                             flush_pending();
                             have_above = false;
                             continue;
@@ -1031,9 +1048,10 @@ constexpr float k_skirt_max_drop_steps = 2.0f;
 } // namespace
 
 void build_chunk_water(const ColumnPad& pad, const TerrainParams& params, ChunkWaterData& still,
-                       ChunkWaterData& flowing, WaterBand band) {
+                       ChunkWaterData& flowing, WaterBand band, ChunkWaterData* still_lava) {
     still.clear();
     flowing.clear();
+    if (still_lava != nullptr) still_lava->clear();
     const std::int32_t n = params.chunk_size;
     const float ts = params.tile_size, hs = params.height_step;
 
@@ -1163,10 +1181,17 @@ void build_chunk_water(const ColumnPad& pad, const TerrainParams& params, ChunkW
                 }
                 if (!any) continue;
             }
-            ChunkWaterData& out = kind == k_water_flowing ? flowing : still;
-            // Lava meshes as a still surface, so it shares `still`'s geometry -- but the body
-            // built from it has to know, or it comes out as water.
-            if (kind == k_water_lava) out.lava = true;
+            // A divergent fluid meshes as a still surface, but a body is one sheet of one
+            // fluid -- so it gets its own surface when the caller asks for the split, and its
+            // boundary is then the flooded tiles' own outline. Without the split it shares
+            // `still`'s geometry and wins that surface's `fluid_code` outright: one body, made
+            // of one thing, which repaints every basin in the chunk.
+            const bool split_lava = still_lava != nullptr && kind == k_water_lava;
+            ChunkWaterData& out = kind == k_water_flowing ? flowing
+                                : split_lava              ? *still_lava
+                                                          : still;
+            if (kind == k_water_lava && !split_lava) out.fluid_code = kind;
+            else if (out.fluid_code == k_water_none) out.fluid_code = kind;
             glm::vec2 down(1.0f, 0.0f);
             if (kind == k_water_flowing && flow >= 1 && flow <= 8) down = flow_direction(flow);
             const glm::vec2 across(-down.y, down.x);
@@ -1248,20 +1273,6 @@ std::vector<std::uint8_t> tile_seam_locks(const TerrainParams& params, const Chu
     return locks;
 }
 
-/**
- * @brief Appends the chunk's coarser levels to its indices (TerrainParams::chunk_lods).
- *
- * Every level keeps the chunk's seam vertices exactly (tile_seam_locks()), so a chunk at the
- * coarsest level still meets a full-density neighbour on the vertices they share -- which is
- * what lets each chunk choose its own level with no knowledge of the chunks around it.
- *
- * Costs only indices -- every level shares LOD 0's vertices, which are the bulk of a chunk.
- *
- * @param params The terrain's `chunk_lods` table.
- * @param coord  Which chunk, for the shaper's seam test and its shaping.
- * @param mesh   The welded chunk geometry; its `indices` gain each level's range.
- * @return The LOD table for Mesh::from_arrays(), [0] being the full chunk.
- */
 void smooth_field_normals(ChunkMeshData& mesh) {
     if (mesh.indices.size() < 3 || mesh.vertices.empty()) return;
     // Positions are chunk-local and land on the tile grid, so quantising is only insurance
@@ -1424,10 +1435,14 @@ std::vector<coopa::gfx::engine::data::MeshLod> build_chunk_lods(const TerrainPar
 
 std::uint64_t chunk_water_hash(const ChunkWaterData& still, const ChunkWaterData& flowing,
                                const ChunkWaterData* cave_still,
-                               const ChunkWaterData* cave_flowing) {
+                               const ChunkWaterData* cave_flowing,
+                               const ChunkWaterData* still_lava,
+                               const ChunkWaterData* cave_still_lava) {
     const bool cave_empty = (cave_still == nullptr || cave_still->empty()) &&
                             (cave_flowing == nullptr || cave_flowing->empty());
-    if (still.empty() && flowing.empty() && cave_empty) return 0;
+    const bool lava_empty = (still_lava == nullptr || still_lava->empty()) &&
+                            (cave_still_lava == nullptr || cave_still_lava->empty());
+    if (still.empty() && flowing.empty() && cave_empty && lava_empty) return 0;
     // FNV-1a over the raw vertex data, as the render pipeline's static-caster cache hashes its
     // draws. Collisions would keep a water surface that should have been rebuilt; at 64 bits
     // over data this size that is not a risk worth a byte-wise compare.
@@ -1445,11 +1460,16 @@ std::uint64_t chunk_water_hash(const ChunkWaterData& still, const ChunkWaterData
         span(w.indices);
         mix(&w.frame, sizeof(w.frame));
         mix(&w.local_frame, sizeof(w.local_frame));
+        // The body built from a surface is made of what this says, so a surface whose fluid
+        // changed with identical geometry still needs a fresh body.
+        mix(&w.fluid_code, sizeof(w.fluid_code));
     };
     mix_surface(still);
     mix_surface(flowing);
     if (cave_still != nullptr) mix_surface(*cave_still);
     if (cave_flowing != nullptr) mix_surface(*cave_flowing);
+    if (still_lava != nullptr) mix_surface(*still_lava);
+    if (cave_still_lava != nullptr) mix_surface(*cave_still_lava);
     // A zero hash means "no water": never return it for a chunk that has some.
     return h != 0 ? h : 1ull;
 }
@@ -1502,13 +1522,14 @@ void ChunkBuildJob::run() {
     // A collider-only pass wants the ground's shape and nothing else: the chunk's surfaces are
     // already built and drawing.
     if (!collision_only) {
-        build_chunk_water(pad, params, water_still, water_flowing);
+        build_chunk_water(pad, params, water_still, water_flowing, WaterBand::Outer,
+                          &water_still_lava);
         // The band under a roof, where this chunk has one. Skipped entirely on a world with no
         // roofs in it, which is every world with no caves: the pad's roof arena is empty and
         // there is nothing for the pass to find.
         if (!pad.roofs.empty()) {
             build_chunk_water(pad, params, cave_water_still, cave_water_flowing,
-                              WaterBand::DeepestFlooded);
+                              WaterBand::DeepestFlooded, &cave_water_still_lava);
         }
     }
     if (shaper != nullptr) {
@@ -1518,6 +1539,10 @@ void ChunkBuildJob::run() {
             // onto the world twice. Same shape as a LOD level's water-free call, inverted.
             ChunkMeshData none;
             shaper->shape(params, coord, none, cave_water_still, cave_water_flowing);
+        }
+        if (!water_still_lava.empty() || !cave_water_still_lava.empty()) {
+            ChunkMeshData none;
+            shaper->shape(params, coord, none, water_still_lava, cave_water_still_lava);
         }
     }
     // Off the main thread like the meshing itself: the mesher emits every side as its own
@@ -1530,7 +1555,8 @@ void ChunkBuildJob::run() {
     if (collision_only) return;
     lods = build_chunk_lods(params, coord, pad, *library, mesh, skip_field_levels, shaper);
     water_hash = chunk_water_hash(water_still, water_flowing, &cave_water_still,
-                                  &cave_water_flowing);
+                                  &cave_water_flowing, &water_still_lava,
+                                  &cave_water_still_lava);
     upload_chunk_mesh(*this);
 }
 
@@ -1539,8 +1565,10 @@ void ChunkBuildJob::reset_outputs() {
     lods.clear();
     water_still.clear();
     water_flowing.clear();
+    water_still_lava.clear();
     cave_water_still.clear();
     cave_water_flowing.clear();
+    cave_water_still_lava.clear();
     gpu_mesh.reset();
     water_hash = 0;
     collision_mesh.reset();

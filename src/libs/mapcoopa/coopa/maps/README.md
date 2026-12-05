@@ -80,16 +80,22 @@ its own index, so a pass that needs ranked order sorts an index array, never the
 ## File Breakdown
 
 ### [`map_config.h`](./map_config.h)
-`MapConfig` (grid density, seed, thresholds, fourteen pass toggles), `NoiseConfig` (typed
+`MapConfig` (grid density, seed, thresholds, fifteen pass toggles), `NoiseConfig` (typed
 against FastNoiseLite's own enums rather than raw `int`s cast at the point of use),
-the per-pass configs (`RoadConfig`, `RegionConfig`, `TownConfig`, `LandmarkConfig`,
-`CaveConfig`), the landmass `MapShape` / `ShapeConfig` / `ShapeField`, and `BiomePalette`. The palette is a flat array indexed by
+the per-pass configs (`NaturalTerrainConfig` -- the analytic landform fields, the vent keys
+(`volcanoes`, `volcano_size`, `volcano_submarine`, `volcano_warmth`) among them --
+`RoadConfig`, `RegionConfig`, `TownConfig`, `LandmarkConfig`,
+`CaveConfig`), `SurfaceFluid` (what flooded a basin: `Water`, `Lava`, `Methane`, `Ammonia`,
+`Nitrogen`, `Acid` or `Tar`), the landmass `MapShape` / `ShapeConfig` / `ShapeField`, and `BiomePalette`. The palette is a flat array indexed by
 `Biome`, so the renderer looks a colour up per cell rather than running a string comparison
 chain.
 
 ### [`biome.h`](./biome.h)
-The `Biome` enum (37 entries), its stable `snake_case` serialisation names, and
-`classify_biome()` — a Whittaker table in three dimensions, branching on temperature
+The `Biome` enum (40 entries), its stable `snake_case` serialisation names, the
+`BiomeProfile` enum (`Temperate`, `Barren`, `Volcanic`, `Glacial`, `Cryogenic`, `Infernal`,
+`Sooty` -- which classifier sorts a world's ground, since no one Whittaker table describes a
+magma ocean and a nitrogen world both), and
+`classify_biome()` — under `Temperate` a Whittaker table in three dimensions, branching on temperature
 first, then elevation, then moisture. Temperature comes first because latitude is the
 strongest control on what grows: the same height and rainfall give taiga at the pole and
 rain forest at the equator. Names are append-only; they are the on-disk identity of every
@@ -122,7 +128,8 @@ alongside the graph that owns them.
 
 ### [`map_data.h`](./map_data.h)
 `MapPoint`, `MapCenter`, `MapCorner`, `MapEdge`, `MapTown`, `MapBuilding`, `MapRegion`,
-`MapCountry`, `MapLandmark`, `MapCave` and the `MapGraph` that owns them, plus the geometry a
+`MapCountry`, `MapLandmark`, `MapCave`, `MapVolcano` (one record per vent, in
+`MapGraph::volcanoes`) and the `MapGraph` that owns them, plus the geometry a
 consumer needs to place them:
 `building_corners()` gives a footprint's four rotated corners — the authoritative shape,
 since containment and non-overlap are guaranteed against those rather than an
@@ -142,7 +149,7 @@ pass, so no sample pays for rebuilding the generator.
 the enabled passes in order. Exposes the finished graph through `graph()`.
 
 ### [`passes/`](./passes/)
-The fourteen annotation stages, one header each. See [`passes/README.md`](./passes/README.md).
+The fifteen annotation stages, one header each. See [`passes/README.md`](./passes/README.md).
 
 ### [`image.h`](./image.h) and [`image_writer.h`](./image_writer.h)
 `Image` (an 8-bit interleaved buffer, not a texture — mapcoopa carries no graphics
@@ -273,10 +280,31 @@ cannot matter.
 ### [`water_field.h`](./water_field.h)
 `WaterField::at(cell, x, y)` -- the counterpart of `elevation_at()` for water, for a consumer
 meshing the map in 3D: whether a point is under water, which body (`Sea`, `Lake`, `River`), how
-high its surface is, and a river's downstream direction. A sea or lake reaches every point whose
+high its surface is, what fills it (`MapConfig::surface_fluid`, except where a live crater
+overrides it with `Lava` -- which is how a water world gets lava in its calderas), and a river's
+downstream direction. A sea or lake reaches every point whose
 Delaunay triangle has one of its cells as a vertex, a river the points in its channel; the point
 is wet where the ground lies below the surface. With every shore above its lake and every river
 under its banks, the water never stands above the dry ground beside it (`water_field_test`).
+
+### [`volcano.h`](./volcano.h)
+The `VolcanoKind` enum (`Mixed`, `Shield`, `Stratovolcano`, `Caldera`, `Fissure`, `CinderCone`,
+`LavaDome`), its serialisation names and the profile each kind's ground follows. Kinds differ in
+the *shape* of the edifice, not in its colouring: a stratovolcano's flanks are concave with a nick
+of a summit crater, a shield's are nearly straight and several times as wide at a fraction of the
+height, a caldera is mostly flat floor inside a raised rim, and a fissure is a line rather than a
+cone — no amount of tuning one curve produces the others. `Mixed` is the default and hashes a kind
+per vent, so a world gets a population instead of one shape repeated. Names are append-only,
+exactly as `Biome`'s are.
+
+### [`volcano_surface_field.h`](./volcano_surface_field.h)
+`VolcanoSurfaceField::at()` -- whether a point lies on a lava flow and whether that flow is still
+molten. The fifth per-point query beside `WaterField`, `BiomeField`, `CaveField` and `RoadField`,
+and it exists for their reason: a flow tongue is a few tiles wide where a Voronoi cell is sixty,
+so asked per cell it is either a whole cell of lava or nothing. It reads the same lattice and
+hashes as `MapGraph::volcano_field_()`, so the surfaced flow and the ridge under it register
+exactly. Built on the owner thread, then read-only and `const`, so any number of bake jobs may
+sample it at once; neither copyable nor movable, because it borrows the graph.
 
 ### [`map_presets.h`](./map_presets.h)
 `standard_config()` -- the standard map, exactly what a bare `mapcoopa` run generates (the CLI and

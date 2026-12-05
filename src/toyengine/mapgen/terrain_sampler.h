@@ -52,6 +52,7 @@
 #include <coopa/maps/noise.h>
 #include <coopa/maps/cave_field.h>
 #include <coopa/maps/road_field.h>
+#include <coopa/maps/volcano_surface_field.h>
 #include <coopa/maps/water_field.h>
 
 #include <toyengine/mapgen/world_bake.h>
@@ -116,6 +117,13 @@ public:
         // it measures its mouths against the surface anyone can SEE -- detail and river cut
         // applied -- which is the same surface the generator clamped every ceiling under.
         caves_ = std::make_unique<coopa::maps::CaveField>(graph_, config_, detail_, channels_);
+
+        // The lava flows a vent field sheds down its flanks. Analytic over the same lattice the
+        // ground is raised from, so the surfaced ribbon and the ridge under it register; built
+        // only when the config raises vents at all.
+        if (config_.natural.volcanoes > 0.0) {
+            volcanic_ = std::make_unique<coopa::maps::VolcanoSurfaceField>(graph_, config_);
+        }
 
         // The roadway, and which cells a settlement covers. Only when the config asks for them
         // in the tiles: a graph with roads in it is not by itself a reason to move the ground or
@@ -243,7 +251,7 @@ public:
     /**
      * @brief Samples one tile column: how tall it is and what it is made of.
      *
-     * The column view of sample_record() -- what the mesher needs.
+     * The column view of sample_cell() -- what the mesher needs.
      */
     TileColumn sample(std::int32_t tile_x, std::int32_t tile_y) const {
         return tile_column(sample_cell(tile_x, tile_y), static_cast<float>(params_.height_step));
@@ -294,7 +302,7 @@ public:
      * @brief The continuous world at one point: metres of ground and water, and the cell's own
      *        surface, climate and ids.
      *
-     * What a **smooth** terrain is written from. `sample_record()` is the same world quantised
+     * What a **smooth** terrain is written from. `sample_cell()` is the same world quantised
      * into a terraced column; this is the step before that quantisation, which a height plane
      * wants instead -- the whole reason a generated world can be applied to either mode.
      */
@@ -346,11 +354,14 @@ public:
         if (water.wet()) {
             out.water = water.kind;
             out.water_surface = static_cast<float>(water.surface * params_.height_scale);
-            // MOLTEN DOES NOT FREEZE. An ice biome locks its still water into a crust, and a
-            // vent's crater standing in the middle of one is exactly where the exception has to
-            // hold -- otherwise a frozen world is where the lava silently disappears.
-            const bool molten = water.fluid == coopa::maps::SurfaceFluid::Lava;
-            if (biome == coopa::maps::Biome::Ice && !molten &&
+            // ONLY WATER FREEZES. An ice biome locks its still water into a crust at its own
+            // surface, and two kinds of fluid have to be exempt from that: molten rock, where a
+            // vent's crater on a frozen world is exactly the case the exception exists for, and
+            // every cold liquid whose whole character is being liquid where water cannot be. A
+            // sea of methane turned to ice is not a colder sea, it is a missing one.
+            const bool molten = coopa::maps::surface_fluid_is_molten(water.fluid);
+            if (biome == coopa::maps::Biome::Ice &&
+                !coopa::maps::surface_fluid_survives_cold(water.fluid) &&
                 water.kind != coopa::maps::WaterKind::River) {
                 // Frozen: solid ice up at the water's surface, and no water over it.
                 out.ground = out.water_surface;
@@ -362,9 +373,16 @@ public:
                     out.flow = flow_octant(f.x, f.y);
                 }
                 // The bed graded by depth, exactly as the terraced bake does: both measure it
-                // in metres -- except under lava, which leaves basalt however deep it stands.
+                // in metres. Two exceptions: lava leaves basalt however deep it stands, and any
+                // other non-water fluid keeps the biome's own ground, because the surf-silt-rock
+                // grading below is a model of what WATER does to a bed and says nothing true
+                // about a methane lake's.
                 const float depth = std::max(0.0f, out.water_surface - out.ground);
-                out.top = molten ? TileKind::Basalt : bed_kind_for(water.kind, depth);
+                if (molten) {
+                    out.top = TileKind::Basalt;
+                } else if (water.fluid == coopa::maps::SurfaceFluid::Water) {
+                    out.top = bed_kind_for(water.kind, depth);
+                }
             }
         }
         return out;
@@ -372,10 +390,9 @@ public:
 
 private:
     /**
-     * @brief A tile's record from the cell under it and its point on the map (`p`: 2D on a plane,
-     *        on whatever surface a shaped world's grid lies on). `across` and `along` are the
-     *        tile grid's x and y in the
-     *        map's frame, which a river's flow is measured against.
+     * @brief A tile's record from the cell under it and its point on the map (`p`, in the map
+     *        graph's own frame). `across` and `along` are the tile grid's x and y in that same
+     *        frame, which a river's flow is measured against.
      *
      * `continuous_water_level` keeps `water_level` at mapcoopa's exact surface. mapcoopa
      * guarantees that surface stays under both banks of the CONTINUOUS ground; rounding it to a
@@ -408,11 +425,12 @@ private:
         TileKind top = tile_kind_for_biome(biome);
         if (water.wet()) {
             const std::int32_t level_steps = std::max(1, steps_from_elevation_(water.surface));
-            const bool lava = water.fluid == coopa::maps::SurfaceFluid::Lava;
-            if (biome == coopa::maps::Biome::Ice && !lava &&
+            const bool lava = coopa::maps::surface_fluid_is_molten(water.fluid);
+            if (biome == coopa::maps::Biome::Ice &&
+                !coopa::maps::surface_fluid_survives_cold(water.fluid) &&
                 water.kind != coopa::maps::WaterKind::River) {
                 // Frozen: solid ice at the water's terrace. Lava is exempt -- see the column
-                // sampler: a vent's crater on an ice world stays molten.
+                // sampler -- and so is every fluid that is liquid at a temperature water is not.
                 set_ground_fine_(r, level_steps * world::k_sub_steps);
                 r.set_top_kind(TileKind::Ice);
                 r.set_side_kind(TileKind::Ice);
@@ -421,7 +439,9 @@ private:
             // A lava channel is still, not flowing: the viscosity that stops it running is the
             // whole character of the stuff, and a flowing surface would advect ripples down it
             // at a river's pace. So every body of lava, however it was shaped, meshes as one
-            // still surface -- which is also why `water_is_still()` counts it.
+            // still surface -- which is also why `water_is_still()` counts it. A cold fluid is
+            // NOT forced still: a channel of liquid methane runs downhill like any other, and
+            // how sluggishly is `WaterBody::viscosity`'s to say rather than this.
             const bool flowing = !lava && water.kind == coopa::maps::WaterKind::River;
             if (flowing) r.set(TileCell::River, true);
             // The bed rounds down: at least a step under the water, however shallow mapcoopa's.
@@ -439,9 +459,15 @@ private:
                 r.flow = flow_octant(glm::dot(f, across), glm::dot(f, along));
                 r.flow_authored = 1;   // mapcoopa's own flow, not a fallback to derive over later
             }
-            top = lava ? TileKind::Basalt
-                       : bed_kind_for(water.kind,
-                                      static_cast<float>(level_steps - r.steps) * params_.height_step);
+            // The bed: basalt under lava, the biome's own ground under any other non-water
+            // fluid (the depth grading below models what WATER does to a bed), and the graded
+            // surf/silt/rock under water itself.
+            if (lava) {
+                top = TileKind::Basalt;
+            } else if (water.fluid == coopa::maps::SurfaceFluid::Water) {
+                top = bed_kind_for(water.kind,
+                                   static_cast<float>(level_steps - r.steps) * params_.height_step);
+            }
         }
         r.set_top_kind(top);
         r.set_side_kind(side_kind_for(top));
@@ -455,8 +481,34 @@ private:
             const coopa::maps::CaveSample cave = caves_->at(cell, p);
             if (cave.inside()) apply_cave_(r, cave, spans_out);
         }
+        // Before the roadway, so a road crossing a flow stays a road.
+        apply_lava_mantle_(r, p);
         apply_roadway_(r, cell, p, per_unit);
         return r;
+    }
+
+    /**
+     * @brief Surfaces a lava flow into a column, where one of the vent field's tongues runs.
+     *
+     * The kind is all it writes: the RIDGE of the flow is already in the ground, raised by the
+     * same lattice this query reads, so the two register without either knowing the other ran.
+     * A live vent's tongue is molten rock (`TileKind::Lava`, whose atlas cell glows); a dead
+     * one's is the same ribbon solidified (`TileKind::Basalt`).
+     *
+     * Declines the columns the roadway pass declines, for the same reasons: water keeps the
+     * banked surface the map guaranteed it (a flow entering the sea is quenched at the
+     * shoreline), and a cave mouth's column was rewritten by the cave and is not a surface this
+     * may repaint.
+     */
+    void apply_lava_mantle_(TileCell& r, const coopa::maps::MapPoint& p) const {
+        if (!volcanic_ || volcanic_->empty()) return;
+        if (r.water_kind != static_cast<std::uint8_t>(WaterKind::None)) return;
+        if (r.roofed() || r.has(TileCell::Spilled)) return;
+        const coopa::maps::MapGraph::VolcanoSurface flow = volcanic_->at(p);
+        if (flow.coverage <= 0.5) return;
+        const TileKind kind = flow.live ? TileKind::Lava : TileKind::Basalt;
+        r.set_top_kind(kind);
+        r.set_side_kind(side_kind_for(kind));
     }
 
     /**
@@ -550,11 +602,11 @@ private:
         // water surface over one bed cannot describe a surface standing ON a roof with air under
         // it. But leaving a column out of the wet set is not a local change: the coast distance
         // field is seeded from exactly that set, and the beach band and the talus relaxation
-        // read it out to `cone_reach_tiles`. Measured on the shipped globe, 521 columns that
-        // would have been wet were being roofed, and the surface moved on 1109 columns of real
-        // terrain up to 31 steps away as a result. So a span under a river or a lake bed stays
-        // shut -- which also leaves the generator's roof clearance honest, since it measured
-        // that clearance against a surface with water standing on it.
+        // read it out to `cone_reach_tiles`. Roofing a wet column drops it from that set, which
+        // moves the beach band and the talus relaxation on terrain far outside the column
+        // itself. So a span under a river or a lake bed stays shut -- which also leaves the
+        // generator's roof clearance honest, since it measured that clearance against a surface
+        // with water standing on it.
         if (r.wet()) return;
 
         const coopa::maps::CaveSpanSample& span = cave.outermost();
@@ -578,7 +630,7 @@ private:
             // centreline the adit probed, so a column out at its rim can sit on ground well
             // below the floor the centreline holds -- and writing that floor there would stand a
             // pillar of cut rock out of the hillside rather than opening a way into it.
-            // Measured before this clamp: 18 columns raised, one of them by 73 steps.
+            // A cut only ever removes rock, so the floor may never RAISE a rim column's ground.
             set_ground_fine_(r, std::min(floor_fine, r.ground_fine()));
             r.set(TileCell::Roofed, false);
             r.set_top_kind(TileKind::Stone);
@@ -739,7 +791,8 @@ public:
      * of standing in flat terraces across it.
      *
      * Layer (splat) weights are NOT filled here -- they need the terrain's own layer-name mapping
-     * (`MapGeneratorComponent::layers`), which this sampler has no idea exists.
+     * (`BakeRequest::layers`, filled from `TerrainComponent::layers`), which this sampler has no
+     * idea exists.
      */
     void bake(TerraData& out) const {
         // A world that is not one flat square of tiles walks its own grid (mapgen/world_bake.h).
@@ -779,7 +832,7 @@ public:
     /**
      * @brief Maps a mapcoopa biome onto the surface a tile face is textured with.
      *
-     * Thirty-seven biomes collapse onto twelve surfaces: a face needs to know which patch of the
+     * Forty biomes collapse onto twelve surfaces: a face needs to know which patch of the
      * atlas to sample, not which Whittaker cell it came from. A flat table indexed by the enum,
      * the same shape coopa::maps::BiomePalette uses for exactly the same reason.
      *
@@ -824,7 +877,13 @@ public:
             TileKind::Stone,  // Regolith
             TileKind::Basalt, // BasaltPlain
             TileKind::Lava,   // LavaField -- the one biome whose ground emits light
-            TileKind::Clay    // SulfurFlat (clay's ochre reads as sulphur; sand reads as snow)
+            TileKind::Clay,   // SulfurFlat (clay's ochre reads as sulphur; sand reads as snow)
+            TileKind::Tholin, // TholinDune -- the one surface a cryogenic world needed of its own
+            TileKind::Ice,    // IceBedrock -- water ice as the BEDROCK, not as a frozen sea
+            // Frozen volatiles. Snow rather than a kind of its own, because sixteen surfaces is
+            // what a column can store (`k_tile_kind_count`) and a cap of nitrogen frost and a
+            // cap of snow are the same bright white from anywhere you can see a whole world.
+            TileKind::Snow    // NitrogenFrost
         };
         const std::size_t index = static_cast<std::size_t>(biome);
         return index < table.size() ? table[index] : TileKind::Stone;
@@ -843,8 +902,7 @@ public:
      *
      * Depth is METRES, not the terraced world's steps. A step is only a depth on a terrain whose
      * `height_step` happens to be one metre: halve the quantum and "two steps down" is a metre
-     * of water, which would put the scoured floor a hand's breadth off the beach. The shipped
-     * figures are the same ones a one-metre world always had.
+     * of water, which would put the scoured floor a hand's breadth off the beach.
      *
      * @param kind What kind of water stands over the tile; a river keeps its gravel bed.
      * @param depth_m Metres from the water's surface down to the bed.
@@ -1023,6 +1081,7 @@ private:
      * in the graph and laying it into the baked ground are separate decisions -- see that key.
      */
     std::unique_ptr<coopa::maps::RoadField> roads_;   /**< Borrows graph_. */
+    std::unique_ptr<coopa::maps::VolcanoSurfaceField> volcanic_;   /**< Borrows graph_. */
     /**
      * @brief Which cells a settlement covers, indexed by cell, or empty when none do.
      *

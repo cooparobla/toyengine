@@ -629,6 +629,14 @@ struct MapVolcano {
     MapPoint line;
     /** @brief Half the line's length, in grid units; 0 for every kind but a fissure. */
     double half_length = 0.0;
+    /**
+     * @brief Bearing of the rim breach in the vent's tangent frame, radians; negative when the
+     *        kind carves none.
+     *
+     * Recorded so a consumer can stand something in the gap -- the wall is lowest here and the
+     * crater floor runs out through it.
+     */
+    double breach = -1.0;
 
     /** @brief Whether the vent is still erupting at all. */
     bool alive() const { return activity > 0.0; }
@@ -929,7 +937,7 @@ struct ChannelSegment {
  *
  * The probe that decides the water's floor samples the stroke's corners, which lie
  * about 1.4 reaches from the centreline, so a channel widened to exactly one reach
- * still leaves them on the bank. One and a half covers them with a margin.
+ * still leaves them on the bank. Two covers them with a margin.
  */
 inline constexpr double k_estuary_reach = 2.0;
 
@@ -1338,32 +1346,6 @@ public:
         return deepest;
     }
 
-    /**
-     * @brief `TerrainModel::Natural`'s ground at a point.
-     *
-     * **The base** joins the three cell heights of the Delaunay triangle smoothly: each
-     * barycentric weight is eased (`smoothstep`, by `smoothing`) before the blend, so the
-     * surface still passes through every cell's own height and never leaves the range of its
-     * triangle's three, but rounds over instead of running in planes.
-     *
-     * **The landforms** are added over it, sampled through a warped field so ridges and
-     * valleys bend: rolling hills on the lowland, ridged mountain ranges where the land is high
-     * (`mountain_start`, the boundary itself broken up), and flat-topped plateaus with steep
-     * edges on a share of the lowland away from the mountains.
-     *
-     * **Near water the shaping may only raise the ground**: how far a point is from the sea or
-     * a lake (in cells, blended over the triangle) fades out first the lowering, then the
-     * raising. Every shore therefore stands at least as high as the classic surface puts it,
-     * and that surface keeps every shore above its water -- the guarantee `WaterField` relies on.
-     *
-     * **Under the water the bed gets its own landforms**: rolling relief (`seabed`) faded in over
-     * the first `seabed_shelf` of depth, and ridges (`seabed_ridges`) faded in past it, both still
-     * zero in the open sea (never carved, so there is no depth there to protect) and near every
-     * shoreline (where the surface must stay free to taper smoothly into the water). Past that
-     * band, once a point's carved depth reaches `lake_depth_m`, a floor keeps the land and bed
-     * shaping above from raising the point back out of water deeper than that -- see
-     * `min_protected_depth` below.
-     */
     /** @brief One lattice hash in [0, 1), integer arithmetic only, identical on any host. */
     static double crater_hash_(int x, int y, int z, std::uint32_t salt) {
         std::uint32_t h = static_cast<std::uint32_t>(x) * 0x8da6b343u ^
@@ -1485,6 +1467,17 @@ public:
         double dx = 0.0;       /**< @brief Unit direction the line runs along (fissures only). */
         double dy = 0.0;
         double dz = 0.0;
+        /**
+         * @brief Bearing of the rim breach in the vent's own tangent frame, radians.
+         *
+         * Hashed with the site like everything else, and applied only as far as the kind's
+         * `VolcanoShape::breach` allows -- a shield stores one and carves nothing.
+         */
+        double breach_azimuth = 0.0;
+        /** @brief Phase of the radius asymmetry: the bearing of the SHORT flank, radians. */
+        double asym_phase = 0.0;
+        /** @brief Base bearing of the lava-flow tongues; the others fan evenly from it. */
+        double flow_phase = 0.0;
     };
 
     /** @brief How far from its cell's centre anything a vent builds may reach. */
@@ -1547,6 +1540,14 @@ public:
                   crater_hash_(cx, cy, cz, salt + 101u) * static_cast<double>(k_volcano_mixed_count)))
             : want;
         const VolcanoShape shape = volcano_shape(site.kind);
+
+        // The azimuthal draws (salts 163, 173): which bearing the rim breaks open on and which
+        // flank is the short one. Hashed for every site whether its kind uses them or not --
+        // the hash is cheaper than a branch that would make the salt table conditional.
+        constexpr double k_two_pi = 6.283185307179586;
+        site.breach_azimuth = k_two_pi * crater_hash_(cx, cy, cz, salt + 163u);
+        site.asym_phase = k_two_pi * crater_hash_(cx, cy, cz, salt + 173u);
+        site.flow_phase = k_two_pi * crater_hash_(cx, cy, cz, salt + 181u);
 
         // The base radius is deliberately small: the KIND multiplies it, and a shield's 2.2x has
         // to still fit inside the lattice cell. Everything the vent builds is then capped to
@@ -1620,14 +1621,121 @@ public:
     }
 
     /**
+     * @brief Bearing of a lattice point about a vent, radians, in the SAME east/north frame
+     *        `step_from()` and `bearing_between()` measure in.
+     *
+     * Deliberately the one frame rather than a private one: `MapVolcano::breach` records one of
+     * these bearings, and a consumer that hands it back to `step_from()` must land in the gap
+     * it names. The lattice's unit directions are parallel to the globe's, so the frame built
+     * from the site's own radial here is the frame `local_frame_` builds at the projected vent.
+     */
+    static double volcano_azimuth_(const VolcanoSite& site, double gx, double gy, double gz,
+                                   bool sphere) {
+        double ox = gx - site.x, oy = gy - site.y, oz = gz - site.z;
+        if (sphere) {
+            const double nl = std::sqrt(site.x * site.x + site.y * site.y + site.z * site.z);
+            if (nl > 1e-9) {
+                const double ux = site.x / nl, uy = site.y / nl, uz = site.z / nl;
+                const double radial = ox * ux + oy * uy + oz * uz;
+                ox -= radial * ux; oy -= radial * uy; oz -= radial * uz;
+                // East then north, exactly as `local_frame_` builds them.
+                double ex = -uy, ey = ux;
+                double el = std::sqrt(ex * ex + ey * ey);
+                if (el < 1e-9) { ex = 1.0; ey = 0.0; el = 1.0; }
+                ex /= el; ey /= el;
+                const double nx = -uz * ey, ny = uz * ex, nz = ux * ey - uy * ex;
+                return std::atan2(ox * nx + oy * ny + oz * nz, ox * ex + oy * ey);
+            }
+        }
+        return std::atan2(oy, ox);
+    }
+
+    /** @brief An angular difference wrapped to [-pi, pi]. */
+    static double wrap_angle_(double a) {
+        constexpr double k_pi = 3.14159265358979323846;
+        constexpr double k_two_pi = 6.283185307179586;
+        a = std::fmod(a + k_pi, k_two_pi);
+        if (a < 0.0) a += k_two_pi;
+        return a - k_pi;
+    }
+
+    /**
+     * @brief The asymmetry pinch: `u` as the SHORT flank counts it.
+     *
+     * The short flank's radius is `1 - asym` of the long one's; dividing `u` by the pinch walks
+     * the profile off the edge sooner on that side. Shared by the profile and the surface
+     * query, so a tongue surfaced on an asymmetric cone lies exactly on the ridge it raised.
+     */
+    static double volcano_pinched_u_(double u, double azimuth, const VolcanoSite& site,
+                                     const VolcanoShape& shape) {
+        if (shape.asym <= 0.0) return u;
+        const double lean = 0.5 + 0.5 * std::cos(wrap_angle_(azimuth - site.asym_phase));
+        return u / std::max(1.0 - shape.asym * lean, 1e-3);
+    }
+
+    /**
+     * @brief Amplitude of a lava-flow tongue, as a fraction of its kind's peak profile.
+     *
+     * Small on purpose: a tongue is a ridge RIDING the flank, read mostly through the surface
+     * it leaves (`volcano_surface_`), and an amplitude rivalling the edifice would turn four
+     * tongues into four cones.
+     */
+    static constexpr double k_volcano_tongue = 0.06;
+
+    /**
+     * @brief The lava-flow tongue bundle at one point of a vent's flank, 0 to 1.
+     *
+     * `VolcanoShape::flows` radial tongues fan evenly from the site's hashed `flow_phase` --
+     * except at a kind with a breached rim, where the first runs out through the breach, which
+     * is where a caldera's lava actually leaves. Each tongue is a Gaussian in bearing that
+     * WIDENS toward the base (the pooling read), rises off the crater's edge and dies smoothly
+     * before `u` reaches 1, so nothing a tongue builds escapes the vent's own radius and the
+     * cell-confinement contract holds.
+     *
+     * Deliberately activity-free: a dead vent keeps its tongues, solidified, exactly as it
+     * keeps its cone. Whether the rock is molten is the SURFACE query's answer.
+     *
+     * @param u Distance from the vent as a fraction of its radius (asym applied by the caller).
+     * @param azimuth Bearing about the vent (`volcano_azimuth_`), radians.
+     * @param site The vent, for its hashed phases.
+     * @param shape The kind's shape record.
+     * @return Coverage, 0 to 1.
+     */
+    static double volcano_tongue_(double u, double azimuth, const VolcanoSite& site,
+                                  const VolcanoShape& shape) {
+        if (shape.flows <= 0) return 0.0;
+        const double start = shape.crater > 0.0 ? shape.crater + 0.1 : 0.15;
+        if (u <= start || u >= 1.0) return 0.0;
+        const auto ease = [](double t) { return t * t * (3.0 - 2.0 * t); };
+        const double head = ease(std::clamp((u - start) / 0.15, 0.0, 1.0));
+        const double toe = 1.0 - ease(std::clamp((u - 0.82) / 0.16, 0.0, 1.0));
+        const double base_phase = (shape.breach > 0.0 && site.caldera > 0.15)
+                                      ? site.breach_azimuth
+                                      : site.flow_phase;
+        constexpr double k_two_pi = 6.283185307179586;
+        const double width = 0.14 + 0.3 * u;   // radians; a tongue spreads as it runs down
+        double bundle = 0.0;
+        for (int i = 0; i < shape.flows; ++i) {
+            const double bearing = base_phase + k_two_pi * static_cast<double>(i)
+                                 / static_cast<double>(shape.flows);
+            const double d = wrap_angle_(azimuth - bearing) / width;
+            bundle += std::exp(-d * d);
+        }
+        return std::min(bundle, 1.0) * head * toe;
+    }
+
+    /**
      * @brief An edifice's radial profile: 1 at the summit, 0 at its base.
      *
-     * Three terms, and which of them a kind uses is the whole of what makes the six read
+     * The radial terms, and which of them a kind uses is the whole of what makes the six read
      * differently (`volcano.h`):
      *
-     * - the **flank**, `pow(1 - u, shape.flank)`. Below 1 the top is flat and the edges steep
-     *   (a lava dome); 1 is a straight cone; above 1 the flanks go concave and the summit
-     *   sharpens, which is a composite cone.
+     * - the **flank**, `pow(1 - u, shape.flank)`, blended `shape.concavity` of the way toward a
+     *   normalised exponential. Below 1 the top is flat and the edges steep (a lava dome); 1 is
+     *   a straight cone; above 1 the flanks go concave and the summit sharpens; the exponential
+     *   is more concave still -- steep at the summit, flattening into a long apron, the
+     *   composite-cone silhouette. Both ends of the blend are 1 at the summit and 0 at the
+     *   base, so no peak moves.
      * - the **collapse**, a multiplier inside `shape.crater`, scaling the peak down toward the
      *   floor. A multiplier rather than a subtraction, which is what keeps the profile
      *   non-negative everywhere -- so a fully collapsed summit floors at the ground it grew out
@@ -1636,25 +1744,76 @@ public:
      *   caldera read as one from above rather than as a dimple: a flat floor with a wall
      *   around it. Same shape as the crater field's own rim term.
      *
+     * And the azimuthal ones, which are what stop every vent being a surface of revolution:
+     *
+     * - the **asymmetry**, a pinch of the radius on the site's hashed short flank
+     *   (`r(theta) = radius * (1 - asym * ...)`). A pinch and never a stretch: the construction's
+     *   one hard rule is that a cone dies inside its own lattice cell, and a stretched flank
+     *   would poke through the border and be clipped into a seam.
+     * - the **breach**, a notch eating the rim around the site's hashed bearing, with the crater
+     *   reaching outward through the gap so the wall reads OPENED rather than merely lowered --
+     *   St Helens, not a second crater.
+     * - a **nested rim** inside a deep collapse (`site.caldera > 0.7` on a kind with a real
+     *   basin): the ring of a second, younger caldera standing on the first one's floor.
+     *
      * @param u Distance from the vent, as a fraction of the edifice's radius.
+     * @param azimuth Bearing about the vent in its tangent frame (`volcano_azimuth_`), radians.
+     * @param site The vent, for its hashed collapse, bearings and phase.
      * @param shape The kind's shape record.
-     * @param caldera How sunk the summit is, 0 to 1.
      * @return The profile; 0 outside the base, and a little over 1 on a rim.
      */
-    static double volcano_profile_(double u, const VolcanoShape& shape, double caldera) {
+    static double volcano_profile_(double u, double azimuth, const VolcanoSite& site,
+                                   const VolcanoShape& shape) {
+        u = volcano_pinched_u_(u, azimuth, site, shape);
         if (u >= 1.0) return 0.0;
         double h = std::pow(1.0 - u, shape.flank);
+        if (shape.concavity > 0.0) {
+            constexpr double k = 4.5;
+            const double apron = (std::exp(-k * u) - std::exp(-k)) / (1.0 - std::exp(-k));
+            // Faded in OUTSIDE the crater zone, for two reasons that agree: the concave apron
+            // of a composite cone is its LOWER flank, and the lava pooling measurement reads
+            // the rim against the collapsed middle -- a blend that bit at the crater edge sank
+            // the rim below the middle and quietly dried every stratovolcano's crater.
+            const double start = shape.crater + 0.1;
+            const double t = std::clamp((u - start) / 0.2, 0.0, 1.0);
+            h += shape.concavity * (t * t * (3.0 - 2.0 * t)) * (apron - h);
+        }
         if (shape.crater > 0.0) {
-            const double t = std::clamp(u / shape.crater, 0.0, 1.0);
+            // How much of the wall is missing at this bearing: full `shape.breach` at the
+            // hashed azimuth, nothing half a turn away. Gated on a real collapse -- an intact
+            // summit has no wall to break open.
+            double notch = 0.0;
+            if (shape.breach > 0.0 && site.caldera > 0.15) {
+                const double d = wrap_angle_(azimuth - site.breach_azimuth) / 0.5;
+                notch = shape.breach * std::exp(-d * d);
+            }
+            // Through the breach the crater reaches outward, so the floor runs out of the gap
+            // instead of stopping at a lowered wall.
+            const double crater = shape.crater * (1.0 + 0.6 * notch);
+            const double t = std::clamp(u / crater, 0.0, 1.0);
             const double rise = t * t * (3.0 - 2.0 * t);      // smoothstep out to the crater edge
-            h *= 1.0 - caldera * shape.floor * (1.0 - rise);
+            h *= 1.0 - site.caldera * shape.floor * (1.0 - rise);
             if (shape.rim > 0.0) {
                 // Narrow against the crater it rings, so a wide caldera gets a broad wall and a
                 // summit nick a thin lip -- both in proportion to the hole they surround.
-                const double w = std::max(0.18 * shape.crater, 1e-3);
-                const double d = (u - shape.crater) / w;
-                h += shape.rim * caldera * std::exp(-d * d);
+                const double w = std::max(0.18 * crater, 1e-3);
+                const double d = (u - crater) / w;
+                h += shape.rim * site.caldera * std::exp(-d * d) * (1.0 - notch);
+                // A deep collapse nests a second, younger ring on the first one's floor. The
+                // crater threshold keeps this to the true calderas -- a strato's summit nick is
+                // too small to hold another.
+                if (site.caldera > 0.7 && shape.crater >= 0.4) {
+                    const double inner = 0.5 * crater;
+                    const double wi = std::max(0.18 * inner, 1e-3);
+                    const double di = (u - inner) / wi;
+                    h += 0.5 * shape.rim * site.caldera * std::exp(-di * di) * (1.0 - notch);
+                }
             }
+        }
+        // The flow tongues ride the flank as low ridges; the surface they leave is
+        // `volcano_surface_`'s answer.
+        if (shape.flows > 0) {
+            h += k_volcano_tongue * volcano_tongue_(u, azimuth, site, shape);
         }
         return std::max(h, 0.0);
     }
@@ -1708,8 +1867,11 @@ public:
                               n.config.volcano_kind, sphere);
             if (site.present) {
                 const double u = volcano_distance_(site, gx, gy, sphere ? gz : site.z, sphere) / site.radius;
-                sum += amp * site.scale * volcano_shape(site.kind).height
-                     * volcano_profile_(u, volcano_shape(site.kind), site.caldera);
+                const double azimuth =
+                    volcano_azimuth_(site, gx, gy, sphere ? gz : site.z, sphere);
+                const VolcanoShape shape = volcano_shape(site.kind);
+                sum += amp * site.scale * shape.height
+                     * volcano_profile_(u, azimuth, site, shape);
             }
             freq *= k_volcano_lacunarity;
             amp *= k_volcano_gain;
@@ -1717,6 +1879,94 @@ public:
         return sum * k_volcano_peak;
     }
 
+    /**
+     * @struct VolcanoSurface
+     * @brief What the vent field leaves ON the ground at a point: lava-flow coverage, and
+     *        whether the vent that shed it is live.
+     */
+    struct VolcanoSurface {
+        double coverage = 0.0;  /**< @brief Tongue coverage, 0 to 1; a consumer thresholds it. */
+        bool live = false;      /**< @brief The covering vent's own pulse: molten or solidified. */
+    };
+
+    /**
+     * @brief The lava-flow surface at a point: the tongue bundle of whichever vent covers it.
+     *
+     * The same lattice enumeration as `volcano_field_()`, through the same `volcano_site_()`
+     * hashes, so a flow surfaced here lies exactly on the ridge the field raised -- the two
+     * cannot drift apart any more than the pass's record can. Coverage is activity-free, as the
+     * geometry is; `live` carries the covering site's pulse so a consumer can tell a molten
+     * tongue from a cold one without a second query.
+     *
+     * @param p The point, in grid units (on the globe for a sphere map).
+     * @param n Supplies the density, the caldera depth and the seed salt.
+     * @return The strongest covering tongue, or a zero-coverage sample.
+     */
+    VolcanoSurface volcano_surface_(const MapPoint& p, const NaturalTerrain& n) const {
+        VolcanoSurface out;
+        const bool sphere = is_sphere();
+        double dx = p.x, dy = p.y, dz = p.z;
+        if (sphere) {
+            const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (len > 1e-9) { dx /= len; dy /= len; dz /= len; }
+        } else {
+            dx *= k_volcano_plane_scale; dy *= k_volcano_plane_scale; dz = 0.0;
+        }
+        double freq = k_volcano_frequency / std::max(n.config.volcano_size, 1e-3);
+        for (int o = 0; o < k_volcano_octaves; ++o) {
+            const double gx = dx * freq, gy = dy * freq, gz = dz * freq;
+            const int cx = static_cast<int>(std::floor(gx));
+            const int cy = static_cast<int>(std::floor(gy));
+            const int cz = sphere ? static_cast<int>(std::floor(gz)) : 0;
+            const std::uint32_t salt = n.volcano_salt + static_cast<std::uint32_t>(o) * 131u;
+            const VolcanoSite site =
+                volcano_site_(cx, cy, cz, salt, n.config.volcano_density, n.config.volcano_caldera,
+                              n.config.volcano_active,
+                              n.config.volcano_kind, sphere);
+            if (site.present) {
+                const double u = volcano_distance_(site, gx, gy, sphere ? gz : site.z, sphere) / site.radius;
+                const double azimuth =
+                    volcano_azimuth_(site, gx, gy, sphere ? gz : site.z, sphere);
+                const VolcanoShape shape = volcano_shape(site.kind);
+                const double coverage =
+                    volcano_tongue_(volcano_pinched_u_(u, azimuth, site, shape), azimuth, site,
+                                    shape);
+                if (coverage > out.coverage) {
+                    out.coverage = coverage;
+                    out.live = site.activity > 0.0;
+                }
+            }
+            freq *= k_volcano_lacunarity;
+        }
+        return out;
+    }
+
+    /**
+     * @brief `TerrainModel::Natural`'s ground at a point.
+     *
+     * **The base** joins the three cell heights of the Delaunay triangle smoothly: each
+     * barycentric weight is eased (`smoothstep`, by `smoothing`) before the blend, so the
+     * surface still passes through every cell's own height and never leaves the range of its
+     * triangle's three, but rounds over instead of running in planes.
+     *
+     * **The landforms** are added over it, sampled through a warped field so ridges and
+     * valleys bend: rolling hills on the lowland, ridged mountain ranges where the land is high
+     * (`mountain_start`, the boundary itself broken up), and flat-topped plateaus with steep
+     * edges on a share of the lowland away from the mountains.
+     *
+     * **Near water the shaping may only raise the ground**: how far a point is from the sea or
+     * a lake (in cells, blended over the triangle) fades out first the lowering, then the
+     * raising. Every shore therefore stands at least as high as the classic surface puts it,
+     * and that surface keeps every shore above its water -- the guarantee `WaterField` relies on.
+     *
+     * **Under the water the bed gets its own landforms**: rolling relief (`seabed`) faded in over
+     * the first `seabed_shelf` of depth, and ridges (`seabed_ridges`) faded in past it, both still
+     * zero in the open sea (never carved, so there is no depth there to protect) and near every
+     * shoreline (where the surface must stay free to taper smoothly into the water). Past that
+     * band, once a point's carved depth reaches `lake_depth_m`, a floor keeps the land and bed
+     * shaping above from raising the point back out of water deeper than that -- see
+     * `min_protected_depth` below.
+     */
     double natural_elevation_(const MapCenter& center, const MapPoint& p, const NaturalTerrain& n) const {
         const double x = p.x;
         const double y = p.y;
@@ -1980,22 +2230,6 @@ public:
         return false;
     }
 
-    /**
-     * @brief Barycentric coordinates of a point in a triangle, if it falls inside.
-     *
-     * A small negative tolerance on each weight, so a sample sitting exactly on a
-     * shared edge is claimed by a triangle rather than falling through every one
-     * of them to the fallback.
-     *
-     * @param a First vertex.
-     * @param b Second vertex.
-     * @param c Third vertex.
-     * @param point The point to locate.
-     * @param out_a Weight of `a`.
-     * @param out_b Weight of `b`.
-     * @param out_c Weight of `c`.
-     * @return True if the point lies in the triangle.
-     */
     /** @brief `barycentric_()` on a plane; on a sphere, `barycentric3_()`. */
     bool barycentric_on_(const MapPoint& a, const MapPoint& b, const MapPoint& c, const MapPoint& point,
                          double& out_a, double& out_b, double& out_c) const {
@@ -2029,6 +2263,22 @@ public:
         return out_a >= tolerance && out_b >= tolerance && out_c >= tolerance;
     }
 
+    /**
+     * @brief Barycentric coordinates of a point in a triangle, if it falls inside.
+     *
+     * A small negative tolerance on each weight, so a sample sitting exactly on a
+     * shared edge is claimed by a triangle rather than falling through every one
+     * of them to the fallback.
+     *
+     * @param a First vertex.
+     * @param b Second vertex.
+     * @param c Third vertex.
+     * @param point The point to locate.
+     * @param out_a Weight of `a`.
+     * @param out_b Weight of `b`.
+     * @param out_c Weight of `c`.
+     * @return True if the point lies in the triangle.
+     */
     static bool barycentric_(const MapPoint& a, const MapPoint& b, const MapPoint& c,
                              const MapPoint& point, double& out_a, double& out_b,
                              double& out_c) {
@@ -2052,7 +2302,7 @@ public:
      *
      * Only reachable at the convex hull, where a corner may not have three
      * touching cells and the triangulation runs out. Inside the map it should
-     * never be hit -- `test_elevation_interpolation_has_no_gaps` is what holds
+     * never be hit -- `elevation_interpolates_and_joins` is what holds
      * that to account.
      */
     double inverse_distance_elevation_(const MapCenter& center, const MapPoint& query) const {
@@ -2900,9 +3150,9 @@ inline RiverChannels make_river_channels(const MapGraph& graph, const MapConfig&
  * - it **meets the body it empties into** -- which needs the distance to the mouth;
  * - two rivers meeting **agree on a height** -- which needs the other river.
  *
- * Computed per segment and independently, the surface did none of them: 48 of 55
- * rivers flowed uphill somewhere, the median ocean mouth ended 10.9 m above the
- * sea it ran into, and confluences disagreed by up to 30.8 m.
+ * A surface computed per segment and independently can guarantee none of the three:
+ * a river flows uphill where its own segments disagree, an ocean mouth ends above
+ * the sea it runs into, and two rivers meeting each hold their own height.
  *
  * Build once per render, like `RiverChannels` and `TerrainDetail`; the renderer
  * takes it by reference and never recomputes it.
@@ -3040,8 +3290,8 @@ inline double river_freeboard(const MapGraph& graph, const MapRiver& river, std:
  * Holding the water up behind high ground is also the right picture: that is what a
  * natural weir does, rather than the river cutting through it.
  *
- * @param floors The ground plus freeboard each segment must clear.
- * @param surface The profile to settle, in place.
+ * @param floors The ground plus freeboard each segment must clear, upstream to downstream.
+ * @return The settled profile: non-increasing downstream and at or above `floors` everywhere.
  */
 inline std::vector<double> river_binding(const std::vector<double>& floors) {
     std::vector<double> binding(floors.size());

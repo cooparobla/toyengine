@@ -178,10 +178,12 @@ struct ShoreProfile {
     float jitter_steps = 1.0f;
     /** @brief The dither's lattice period, in tiles, measured on the terrain's real surface. */
     float jitter_tiles = 4.0f;
+    /** @brief Seeds the dither lattice, so two terrains sharing a shape can still differ. */
     std::uint32_t jitter_seed = 0x5EA5A11Du;
 
     /** @brief How far from water the sand band reaches, before its own dither. */
     float beach_tiles = 6.0f;
+    /** @brief How raggedly that band's edge wanders, in tiles; widens its reach by this much. */
     float beach_jitter_tiles = 3.0f;
     /** @brief A dry tile sands over only within this many steps of the water nearest it. */
     std::int32_t beach_rise_steps = 2;
@@ -286,8 +288,15 @@ struct TerrainParams {
      * a 1 m step there is a 1 m riser under every square metre. Above 1 the bake keeps the
      * remainder in `TileCell::ground_sub` and the mesher lifts the column's whole stack by it:
      * the top face stays flat and hard-edged, every stamped piece keeps its exact height, and
-     * the only new geometry is the band that closes a drop shorter than a step. Snapped to a
-     * power of two up to `k_sub_steps` by sub_steps_for(); 16 is 6.25 cm at a 1 m step.
+     * the only new geometry is the band that closes a drop shorter than a step. Clamped into
+     * `[1, k_sub_steps]` by sub_steps_for(); 16 is 6.25 cm at a 1 m step.
+     *
+     * Any count is legal, not just a power of two. Storage is 1/`k_sub_steps` of a step
+     * whatever the count, so a count that does not divide it lands each cut on the NEAREST
+     * stored quantum rather than an exact one -- five cuts of a 1 m step come out about 2 mm
+     * off a true 20 cm. What is exact is that a given cut always stores the same value
+     * (fine_for_cut()), which is what lets two neighbours on one cut share a height exactly
+     * and so need no wall between them.
      *
      * It is NOT a finer `height_step`, which is the whole point: the step stays the step, so
      * every threshold denominated in steps -- soil depth, the shore budgets, a climbable riser,
@@ -332,7 +341,7 @@ struct TerrainParams {
     /**
      * @brief How far the water surface sits under the top of the terrace it fills, in steps.
      *
-     * Water fills a column to a whole terrace (TileRecord::water_level()), and its banks stand
+     * Water fills a column to a whole terrace (TileColumn::water_level), and its banks stand
      * at least that high; drawn exactly at the terrace top, the surface would lie flush with
      * every bank top and fight it. Half a step puts the shoreline halfway down the bank's wall,
      * where whatever shape the tile set gives that wall -- rounded, square -- is the shoreline.

@@ -257,7 +257,7 @@ COOPA_TEST(joints_hold_under_a_hard_shove) {
 /**
  * @brief A settled (asleep) ragdoll shoved by a kinematic ram is pushed along, not blown apart:
  *        the ram wakes the bone it touches and the joints wake the rest of the body with it (a
- *        lone woken bone pinned between the ram and still-sleeping neighbours used to explode).
+ *        lone woken bone pinned between the ram and still-sleeping neighbours explodes).
  */
 COOPA_TEST(sleeping_body_is_pushed_by_a_ram_not_blown_apart) {
     ragdoll_test::Rig rig(false);

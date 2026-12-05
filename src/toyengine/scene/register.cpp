@@ -121,6 +121,8 @@ void register_scene_components() {
             read(node, "pitch_at_max_distance_deg", cc->pitch_at_max_distance_deg);
             read(node, "tangent_at_min_distance", cc->tangent_at_min_distance);
             read(node, "tangent_at_max_distance", cc->tangent_at_max_distance);
+            read(node, "zoom_curve_near_distance", cc->zoom_curve_near_distance);
+            read(node, "zoom_curve_far_distance", cc->zoom_curve_far_distance);
 
             if (node.contains("mouse_sensitivity")) {
                 cc->mouse_sensitivity = node.at("mouse_sensitivity").get_value<float>();
@@ -767,8 +769,9 @@ void register_scene_components(coopa::gfx::core::Device& device,
             obj.add_component<ClothRenderer>(device, allocator, assets, frames_in_flight);
         });
 
-    // `TileTerrain`: the streamed mapcoopa tile world (toyengine/world/); its old name, `Terrain`,
-    // still loads (registered under both below). The component is configuration plus state;
+    // `TileTerrain`: the streamed mapcoopa tile world (toyengine/world/). This lambda authors the
+    // tile mode; the dispatcher below registers it under all three component names. The
+    // component is configuration plus state;
     // every per-frame decision lives in toy::world::TerrainSystem, which toy::core::Engine
     // installs. Only `assets` is captured -- the chunk meshes this eventually builds are created
     // by that system, which holds the device and allocator itself.
@@ -783,13 +786,13 @@ void register_scene_components(coopa::gfx::core::Device& device,
             // uses the built-in set (builtin_tile_layers()), so an unlisted terrain is unchanged.
             world::parse_terrain_layers(node, ctx.base_dir(), assets, *terrain);
 
-            // --- The world to generate. Generation is not the terrain's any more: a
-            //     toy::mapgen::MapGeneratorComponent owns it and APPLIES it (toyengine/mapgen).
-            //     A scene that writes `generator:` on its terrain -- which is every tile scene
-            //     written so far, and a bare `TileTerrain` with no block at all -- gets one
-            //     synthesised here, targeting this same object, so it keeps generating exactly
-            //     as it did. `terrain->generator` stays as the copy the editor's World Generator
-            //     reads back; the component beside it is what actually generates. ---
+            // --- The world to generate. Generation belongs to a
+            //     toy::mapgen::MapGeneratorComponent, which owns it and APPLIES it
+            //     (toyengine/mapgen). A scene that writes `generator:` on its terrain -- which
+            //     is every tile scene in the tree, and a bare `TileTerrain` with no block at
+            //     all -- gets one synthesised here, targeting this same object.
+            //     `terrain->generator` stays as the copy the editor's World Generator reads
+            //     back; the component beside it is what actually generates. ---
             terrain->generator = mapgen::generator_config_from_node(node);
 
             // --- How it is tiled ---
@@ -1035,10 +1038,10 @@ void register_scene_components(coopa::gfx::core::Device& device,
             }
         };
     // One entry point under all three names. `Terrain` is the unified spelling; `TileTerrain`
-    // and `HeightmapTerrain` are what existing scenes say, and each still loads exactly as it
-    // did -- the mode comes from `mode:` when a scene gives one and from the keys otherwise
-    // (world::infer_terrain_mode, terrain_yaml.h). A scene can therefore switch a terrain's mode
-    // without renaming its component, and nothing has to be migrated to keep working.
+    // and `HeightmapTerrain` are the mode-specific ones most scenes say, and all three load
+    // the same component -- the mode comes from `mode:` when a scene gives one and from the
+    // keys otherwise (world::infer_terrain_mode, terrain_yaml.h). A scene can therefore switch
+    // a terrain's mode without renaming its component.
     auto parse_terrain =
         [&assets, parse_tile_terrain](const fkyaml::node& node, SceneObject& obj,
                                       const SceneLoader::ParseContext& ctx) {

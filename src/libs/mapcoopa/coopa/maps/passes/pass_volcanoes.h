@@ -231,16 +231,19 @@ private:
         const double gate = (1.0 - wet) + wet * submarine;
         // THE PROMINENCE, NOT THE HEIGHT AT THE MIDDLE. For most kinds those are the same
         // thing, and for a caldera they are opposites: its centre is the floor, so a collapsed
-        // summit measured there reports nothing and the vent is thrown away as too small --
-        // which silently emptied the record on exactly the kind the rim was built for. Sampling
-        // the crater ring as well costs four field evaluations per candidate, once per map.
+        // summit measured there reports nothing and the vent is thrown away as too small, which
+        // would silently empty the record on exactly the kind the rim was built for. Sampling
+        // the crater ring as well costs six field evaluations per candidate, once per map.
         const VolcanoShape shape = volcano_shape(site.kind);
         const double middle = graph.volcano_field_(point, natural);
         double rise = middle;
         if (shape.crater > 0.0) {
+            // Six bearings rather than four: a breached rim is missing a sector, and with only
+            // four samples the notch could eat half of them and sink a real caldera's recorded
+            // prominence below the threshold.
             const double ring = radius_of(site, freq, sphere, graph) * shape.crater;
-            for (int i = 0; i < 4; ++i) {
-                const double bearing = 2.0 * 3.14159265358979323846 * static_cast<double>(i) / 4.0;
+            for (int i = 0; i < 6; ++i) {
+                const double bearing = 2.0 * 3.14159265358979323846 * static_cast<double>(i) / 6.0;
                 rise = std::max(rise, graph.volcano_field_(graph.step_from(point, bearing, ring), natural));
             }
         }
@@ -262,12 +265,19 @@ private:
             out.line = MapPoint{site.dx, site.dy, site.dz};
             out.half_length = to_grid_(site.half_length, freq, sphere, graph);
         }
+        // The breach bearing, for kinds whose rim actually breaks and summits sunk far enough
+        // to have a wall -- the same gate the profile applies, so a recorded bearing always
+        // points at a real gap.
+        if (shape.breach > 0.0 && shape.crater > 0.0 && site.caldera > 0.15) {
+            out.breach = site.breach_azimuth;
+        }
 
         // THE POOL FILLS THE CRATER, SO THE CRATER'S OWN DEPTH IS WHAT SETS IT. That depth is
         // exactly what the prominence measurement above already found: the rim stands at
         // `rise`, the floor at the middle, and the difference is the hole. A kind with no
-        // crater measures the same height both times and so pools nothing without a special
-        // case -- which is the honest answer for a fissure, a dome and a cinder cone alike.
+        // crater -- a fissure or a lava dome -- measures the same height both times and so
+        // pools nothing without a special case. A cinder cone has a crater and still pools
+        // nothing, because its `lava` is 0 and the guard below reads that.
         // A DEAD VOLCANO HOLDS NO LAVA, and NEITHER DOES A DROWNED ONE. The first is the whole
         // of what activity costs the ground: the landform is identical either way, and an
         // extinct caldera is still a caldera with a rim and a floor -- it is simply cold. The

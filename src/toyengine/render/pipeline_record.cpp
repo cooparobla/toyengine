@@ -711,8 +711,8 @@ void ToyRenderPipeline::record_post_chain_(coopa::gfx::command::CommandBuffer& c
     // makes the one thing they exist to show unreadable.
     if (active_view == DebugView::Off) record_xray_composite_(cmd);
     // Also whenever a host filled lines itself (the editor's grid, gizmos and wireframe): Engine
-    // clears debug_lines_ every frame unless debug_view is "lines", so a game frame with no host
-    // lines draws exactly as before.
+    // clears debug_lines_ every frame unless debug_view is "lines", so a game frame with no
+    // host lines records no line pass at all.
     if (active_view == DebugView::Lines || !debug_lines_.empty()) {
         debug_line_pass_->draw(cmd, ctx.proj * ctx.view,
             LetterboxRect{0, 0, render_extent_.width, render_extent_.height});
@@ -888,7 +888,7 @@ void ToyRenderPipeline::record_overlay_(coopa::gfx::command::CommandBuffer& cmd,
         for (coopa::ui::CanvasComponent* canvas : screen_canvases_) {
             // A canvas a host placed inside part of the window (Engine::set_scene_ui_placement())
             // draws at its own origin and size, clipped to them; every other canvas covers the
-            // target exactly as before.
+            // whole target.
             const glm::uvec2 vs = canvas->viewport_size();
             const bool placed = vs.x > 0 && vs.y > 0;
             const float zoom = placed ? canvas->display_zoom() : 1.0f;

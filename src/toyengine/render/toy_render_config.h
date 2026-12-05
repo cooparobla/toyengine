@@ -1193,8 +1193,8 @@ struct ToyRenderConfig {
     // Exponential height fog: `fog_density` extinction per metre at and below fog_height_base,
     // thinning as exp(-(z - base) / fog_height_falloff) above it (falloff <= 0: uniform fog).
     // Transmittance over a view ray is exp(-optical depth), integrated in closed form.
-    int       fog_mode             = 1;      /**< 1 Exponential (height fog), 0 Linear (legacy distance ramp). A legacy
-                                                  2 (Exp2) loads as 1. */
+    int       fog_mode             = 1;      /**< 1 Exponential (height fog), 0 Linear (a plain distance ramp).
+                                                  A 2 (Exp2) is accepted and loads as 1. */
     float     fog_density          = 0.02f;  /**< Extinction per metre at/below the height base. */
     float     fog_linear_start     = 5.0f;   /**< Linear mode only: distance fog starts. */
     float     fog_linear_end       = 60.0f;  /**< Linear mode only: distance fog reaches max_opacity. */

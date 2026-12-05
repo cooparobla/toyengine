@@ -128,8 +128,8 @@ InstanceRenderCache::Chunk InstanceRenderCache::build_chunk(const InstanceSetDat
             b.foliage1.resize(b.matrices.size(), glm::vec4(0.0f));
         }
         for (std::size_t i = b.matrices.size(); i > 1; --i) {
-            // Drawn once per iteration, exactly as before: the shuffle must stay identical for
-            // every existing painter, or their draw order changes for nothing.
+            // Drawn exactly once per iteration, and it has to stay that way: the shuffle must
+            // be identical for every painter, or their draw order changes for nothing.
             const std::uint32_t j = rng.below(static_cast<std::uint32_t>(i));
             std::swap(b.matrices[i - 1], b.matrices[j]);
             if (!b.foliage.empty()) {

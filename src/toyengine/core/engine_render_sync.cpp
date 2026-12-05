@@ -442,10 +442,13 @@ void Engine::drive_sky_gradient(float blend, const glm::vec3& colour) {
         sync_->sky_base = {rc.indirect.sky_zenith, rc.indirect.sky_horizon, rc.indirect.sky_ground};
         sync_->sky_applied = true;
     }
-    // Only a slight lift toward white for horizon and ground. The gradient's zenith is WORLD
-    // +Z, not the world's local up, so anywhere but the pole most of the visible sky falls in
-    // its horizon band -- lean on it for the look and the sky reads as a white wash everywhere
-    // except directly over the north pole.
+    // Only a slight lift toward white for horizon and ground. These three colours feed the sky
+    // backdrop and both indirect terms, and those do NOT agree on where the zenith is: the
+    // backdrop's view ray and indirect diffuse are each oriented by the world frame (the ray is
+    // pre-multiplied in pipeline_record.cpp, the diffuse hemisphere by gfx_world_up() in
+    // toy_lighting.frag), while indirect SPECULAR is keyed to world +Z with no frame to orient
+    // by. So on a world whose up is not +Z the specular term draws most of its sky from the
+    // horizon band, and leaning harder on white there is what washes the sky out.
     const glm::vec3 pale = glm::mix(colour, glm::vec3(1.0f), 0.12f);
     const float t = std::clamp(blend, 0.0f, 1.0f);
     rc.indirect.sky_zenith  = glm::mix(sync_->sky_base[0], colour, t);

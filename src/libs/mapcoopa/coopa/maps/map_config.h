@@ -237,8 +237,8 @@ enum class ElevationSurface {
      *
      * Draws `MapCenter::elevation` flat across the cell, which is the value the
      * graph actually stores -- so this is the height field shown without any
-     * interpolation over it, Voronoi tessellation and all. What was wanted when
-     * turning the smoothing off did not produce facets.
+     * interpolation over it, Voronoi tessellation and all: one height per cell,
+     * with a hard boundary at every cell edge.
      */
     Flat,
     /**
@@ -250,8 +250,8 @@ enum class ElevationSurface {
      * `elevation_blend` cells across, with the river channels cut back in
      * afterwards so a watercourse keeps its full contrast on the smoothed ground.
      *
-     * Blending per cell instead was tried first and cannot work, however it is
-     * tuned: a cell that ramps its own rim is a raised tile with a bevel, so a map
+     * Blending per cell cannot work, however it is tuned, which is why the blur
+     * is applied to the raster: a cell that ramps its own rim is a raised tile with a bevel, so a map
      * of them traces every Voronoi outline in a soft halo and reads *more*
      * tessellated than the hard edges it set out to hide. A blend is a property of
      * the image, not of a cell.
@@ -296,8 +296,8 @@ inline ElevationSurface elevation_surface_from_name(std::string_view name) {
  * @enum MapTopology
  * @brief What surface the map's cells cover.
  *
- * - **Plane** -- the square `[0, grid_size]^2`, ringed by sea (`border_length`). Every map made
- *   before spheres existed, and still the default: nothing about it changes with this setting.
+ * - **Plane** -- the square `[0, grid_size]^2`, ringed by sea (`border_length`). The default,
+ *   and the only topology whose behaviour this setting leaves untouched.
  * - **Sphere** -- the whole surface of a globe: no edges, no border, latitude climate from the
  *   poles. Points lie at `sphere_radius()` grid units from the centre, so a cell is still about
  *   one grid unit across and every distance, width and noise frequency keeps its meaning.
@@ -380,7 +380,7 @@ struct NaturalTerrainConfig {
     /**
      * @brief Impact craters over the land: bowls with raised rims, in three sizes.
      *
-     * The amplitude of the field, 0 (none -- the default, and every existing map) to 1. An
+     * The amplitude of the field, 0 (none -- the default) to 1. An
      * analytic field rather than a noise one: each lattice cell of each octave holds at most
      * one crater, jittered and sized to stay inside its cell, so the field needs no neighbour
      * search and cannot seam. Airless worlds are the audience; a weathered world wants at most
@@ -432,7 +432,7 @@ struct NaturalTerrainConfig {
     /**
      * @brief Volcanic cones over the ground: a shield, and a caldera sunk into its summit.
      *
-     * The amplitude of the field, 0 (none -- the default, and every existing map) to 1. Unlike
+     * The amplitude of the field, 0 (none -- the default) to 1. Unlike
      * the crater field this one only ever RAISES the ground, so a vent builds an island out of
      * the sea rather than being clamped flat by the depth floor, and a shoreline is never
      * undercut. Scaled against `elevation_range_m` like every other height here, so a cone is
@@ -491,7 +491,7 @@ struct NaturalTerrainConfig {
      * not a climate -- see that field.
      *
      * Reaches a couple of vent radii and falls off smoothly, scaled by how alive each vent is.
-     * 0 leaves every map exactly as it was.
+     * 0 writes no warmth at all, so a frozen profile's water is ice everywhere.
      */
     double volcano_warmth = 0.0;
 };
@@ -503,17 +503,48 @@ struct NaturalTerrainConfig {
  * The generator decides *where* a basin floods and how deep, which is the same arithmetic
  * whatever is in it; this says what the thing that flooded is. A lava world's basins are
  * placed, levelled and shored exactly as an ocean's -- so `Lava` costs the water passes
- * nothing and reaches a consumer as `WaterKind::Lava` instead of `Sea`/`Lake`.
+ * nothing and reaches a consumer as `WaterKind::Lava` instead of `Ocean`/`Lake`.
  *
  * Names are append-only, as every other serialised enum here is.
  */
 enum class SurfaceFluid {
-    Water,  /**< @brief Seas, lakes and rivers of water. The default, and every existing map. */
-    Lava    /**< @brief The same bodies, filled with lava. */
+    Water,     /**< @brief Seas, lakes and rivers of water. The default. */
+    Lava,      /**< @brief The same bodies, filled with lava. */
+    /**
+     * @brief Liquid methane and ethane: seas, lakes and rain-fed rivers at cryogenic
+     *        temperatures, over a bedrock of water ice.
+     *
+     * The one fluid besides water with a full hydrological cycle of its own. No pass branches
+     * on it: the fluid is a reinterpretation of water's basins and channels, so a methane world
+     * gets exactly the rivers and basins its water-world twin would.
+     */
+    Methane,
+    Ammonia,   /**< @brief An ammonia-water melt: the fluid a cryovolcano erupts. */
+    Nitrogen,  /**< @brief Liquid nitrogen, stable only where almost no light falls. */
+    Acid,      /**< @brief Concentrated sulphuric acid, pooled where it rains out. */
+    Tar        /**< @brief Liquid hydrocarbon sludge: thick, black and barely flowing. */
 };
 
 /** @brief Number of distinct `SurfaceFluid` values. */
-inline constexpr std::size_t k_surface_fluid_count = 2;
+inline constexpr std::size_t k_surface_fluid_count = 7;
+
+/**
+ * @brief Whether a fluid is molten rock, which is the one kind that emits its own light.
+ *
+ * The test a consumer wants far more often than `== Lava`: everything else here is a cold
+ * liquid that only reflects, however exotic it is.
+ */
+inline bool surface_fluid_is_molten(SurfaceFluid fluid) { return fluid == SurfaceFluid::Lava; }
+
+/**
+ * @brief Whether a fluid stays liquid where water would be ice.
+ *
+ * A frozen classifier locks still water into a crust at its surface. That is wrong for every
+ * fluid below whose whole character is being liquid at a temperature water cannot survive --
+ * and wrong for lava for the opposite reason. So the question is not "is this cold" but "would
+ * freezing this be a mistake", and only plain water answers no.
+ */
+inline bool surface_fluid_survives_cold(SurfaceFluid fluid) { return fluid != SurfaceFluid::Water; }
 
 /**
  * @brief Maps a surface fluid to its serialisation name.
@@ -522,8 +553,13 @@ inline constexpr std::size_t k_surface_fluid_count = 2;
  */
 inline std::string_view surface_fluid_name(SurfaceFluid fluid) {
     switch (fluid) {
-        case SurfaceFluid::Water: return "water";
-        case SurfaceFluid::Lava:  return "lava";
+        case SurfaceFluid::Water:    return "water";
+        case SurfaceFluid::Lava:     return "lava";
+        case SurfaceFluid::Methane:  return "methane";
+        case SurfaceFluid::Ammonia:  return "ammonia";
+        case SurfaceFluid::Nitrogen: return "nitrogen";
+        case SurfaceFluid::Acid:     return "acid";
+        case SurfaceFluid::Tar:      return "tar";
     }
     return "water";
 }
@@ -551,7 +587,7 @@ enum class MapShape {
     Rectangle,   /**< @brief Axis-aligned, `width_m` by `height_m`. */
     Circle,      /**< @brief `diameter_m` across. */
     Triangle,    /**< @brief Equilateral, `edge_length_m` a side, turned by `rotation`. */
-    Continent,   /**< @brief One irregular landmass, `diameter_m` across on average. */
+    Continent,   /**< @brief One irregular landmass, `continent_size_m` across on average. */
     Archipelago  /**< @brief `continent_count` irregular landmasses of varying size. */
 };
 
@@ -596,8 +632,8 @@ inline MapShape map_shape_from_name(std::string_view name) {
  * is a smaller world on the same size of map, not a smaller image.
  *
  * **Every dimension defaults to zero, meaning "fill the canvas".** That makes the
- * default a rectangle the size of the whole grid, which is exactly what the
- * generator did before shapes existed, down to the byte.
+ * default a rectangle spanning the whole grid, so no shape is carved out of it at
+ * all and the margin of open sea is empty.
  */
 struct ShapeConfig {
     /** @brief Which outline to use. */
@@ -645,7 +681,7 @@ struct ShapeConfig {
     /**
      * @brief Spread of landmass sizes about the mean in `Archipelago`, 0 to 0.9.
      *
-     * At the default a continent is between 65% and 135% of `diameter_m`, so an
+     * At the default a continent is between 65% and 135% of `continent_size_m`, so an
      * archipelago comes out as a couple of large landmasses and a scatter of
      * smaller ones rather than clones.
      */
@@ -669,7 +705,7 @@ struct ShapeConfig {
 struct TownConfig {
     /** @brief Upper bound on settlements placed; fewer appear if the map lacks room. */
     int town_count = 12;
-    /** @brief Minimum distance in grid units between two settlements. */
+    /** @brief Minimum distance in metres between two settlements. */
     double min_spacing_m = 360.0;
     /** @brief Rank cutoff: the first `capital_count` sites become capitals. */
     int capital_count = 1;
@@ -711,16 +747,27 @@ struct TownConfig {
     int village_cells = 1;
     /** @brief Buildings attempted in a capital across all its cells; lesser tiers get a fraction. */
     int buildings_per_town = 70;
-    /** @brief Smallest side length of a square building footprint, in grid units. */
+    /** @brief Smallest side length of a building footprint, in metres. */
     double building_size_min_m = 7.0;
-    /** @brief Largest side length of a square building footprint, in grid units. */
+    /** @brief Largest side length of a building footprint, in metres. */
     double building_size_max_m = 14.0;
+    /**
+     * @brief How far from square a footprint may be drawn: the largest depth-to-frontage ratio.
+     *
+     * At 1 every plot is square, which is what a settlement of one repeated size reads as from
+     * above. Past it the depth is drawn up to this multiple of the frontage and clamped back
+     * into [`building_size_min_m`, `building_size_max_m`], so a row of houses along a street
+     * varies in how deep it runs without any plot leaving the authored size band.
+     *
+     * The default of 1 draws every plot square.
+     */
+    double building_aspect_max = 1.0;
     /** @brief Fraction of `buildings_per_town` a town-tier settlement receives. */
     double town_building_scale = 0.7;
     /** @brief Fraction of `buildings_per_town` a village receives. */
     double village_building_scale = 0.4;
     /**
-     * @brief Clear ground kept between a building and any water, in grid units.
+     * @brief Clear ground kept between a building and any water, in metres.
      *
      * Added to a river's half-width, and applied on its own along a boundary
      * shared with a lake or the sea. Without it buildings stand in the channel:
@@ -728,7 +775,7 @@ struct TownConfig {
      */
     double water_clearance_m = 3.0;
     /**
-     * @brief Clear ground kept between a building and any roadway, in grid units.
+     * @brief Clear ground kept between a building and any roadway, in metres.
      *
      * The counterpart of `water_clearance_m`, and needed for the same reason: a
      * street is a line the packer aims plots at, so without a stated clearance it
@@ -884,7 +931,7 @@ struct RoadConfig {
     /** @brief Anchors the network is routed between; clamped to the land available. */
     int hub_count = 32;
     /**
-     * @brief Minimum distance in grid units between two hubs.
+     * @brief Minimum distance in metres between two hubs.
      *
      * Matches `TownConfig::min_spacing_m` on purpose. Hubs are scored the way
      * settlement sites are, so spacing them the same way is what puts a road
@@ -1148,7 +1195,7 @@ struct CaveConfig {
      * The single thing that makes a system reach anywhere. A passage ignoring the
      * ground above it wanders out from under its own hill within a few hundred
      * metres, at which point the roof clamp has nowhere left to put it and the
-     * head ends -- so caves came out as stubs, which is the one shape a cave
+     * head ends -- so a system comes out a stub, which is the one shape a cave
      * system is not.
      *
      * Real caves are not shy of the hillside by accident: a passage only exists
@@ -1546,9 +1593,9 @@ struct MapConfig {
      * ask what it is; an interactive overlay can place a marker that stays legible at any zoom
      * and carries the name.
      *
-     * Setting it true restores the previous output byte for byte. Town marks and cave-mouth
-     * rings are unaffected either way -- they are still painted, so the `Landmarks` layer keeps
-     * its meaning rather than becoming an empty image.
+     * Setting it true paints the marks into the `Landmarks` and `Composite` layers. Town marks
+     * and cave-mouth rings are unaffected either way -- they are painted whatever this says, so
+     * the `Landmarks` layer keeps its meaning rather than becoming an empty image.
      */
     bool draw_landmark_marks = false;
 
@@ -1592,9 +1639,8 @@ struct MapConfig {
      * still the lowest ground there is.
      *
      * Defaults to 0.65, where the skeleton is gone but the coast-distance trend
-     * still reads -- land still broadly rises inland. Zero restores the pure
-     * distance field, which is what Amit Patel's original generator produced and
-     * what this looked like before.
+     * still reads -- land still broadly rises inland. Zero gives the pure
+     * coast-distance field, which is what Amit Patel's original generator produced.
      */
     double terrain_relief = 0.65;
     /**
@@ -1708,10 +1754,15 @@ struct MapConfig {
     /**
      * @brief Which diagram classifies the land; see `BiomeProfile` in `biome.h`.
      *
-     * `temperate` (the default) is the Whittaker diagram every existing map was built on.
-     * `barren` and `volcanic` are the reduced diagrams for worlds no earthlike climate
-     * describes -- both the cell pass and the per-point query read it, so the map layers and
-     * a sampled surface classify the same ground the same way.
+     * `temperate` (the default) is the full Whittaker diagram. `barren`, `volcanic`, `glacial`,
+     * `cryogenic`, `infernal` and `sooty` are the reduced diagrams for worlds no
+     * earthlike climate describes: they classify on elevation and temperature alone, so they
+     * work with the moisture pass off. Both the cell pass and the per-point query read this, so
+     * the map layers and a sampled surface classify the same ground the same way.
+     *
+     * `cryogenic` is the one that changes what a basin MEANS: it holds its liquid rather than
+     * freezing it, which is what a world whose seas are not water needs and what `glacial`
+     * deliberately refuses. Pair it with `surface_fluid`.
      */
     BiomeProfile biome_profile = BiomeProfile::Temperate;
     /**
@@ -1969,11 +2020,11 @@ struct MapConfig {
      * from the two fights with itself along every watercourse. Deepens with
      * volume: a stream is ankle-deep and a trunk river is not.
      *
-     * Above the ground **as the elevation layer draws it** -- `river_surface_at()`
+     * Above the ground **as the elevation layer draws it** -- `make_river_surfaces()`
      * measures from `MapGraph::elevation_at()`, not from `MapCorner::elevation`.
-     * The two are different surfaces, by some 22 m at a river corner, and while
-     * this was measured from the corner heights the sheet was drawn below the
-     * terrain along nearly half of every watercourse.
+     * The two are different surfaces, by some 22 m at a river corner, and measuring
+     * from the corner heights instead draws the sheet below the terrain along nearly
+     * half of every watercourse.
      *
      * Complementary to `river_incision_m` and `river_channel_depth_m`, not a
      * duplicate of either: incision cuts the valley, the channel depth cuts the
@@ -2048,8 +2099,7 @@ struct MapConfig {
      * default scale, against a river 5 to 20 m wide. Which is the right answer
      * anyway: a river sits in a valley far wider than itself.
      *
-     * Zero restores the uncarved height field exactly, which is what the
-     * generator produced before valleys existed.
+     * Zero leaves the height field uncarved.
      */
     double river_incision_m = 60.0;
     /**
@@ -2154,7 +2204,8 @@ struct MapConfig {
      * @brief Run the volcano pass, which records where the vents are.
      *
      * On by default, and inert until `natural.volcanoes` is raised above zero -- the pass
-     * records nothing and the field contributes nothing, so every existing map is untouched.
+     * records nothing and the field contributes nothing, so a map that leaves it at zero is
+     * unaffected either way.
      */
     bool enable_volcanoes = true;
     bool enable_temperature = true; /**< @brief Run the temperature pass. */
@@ -2172,10 +2223,10 @@ struct MapConfig {
     /**
      * @brief Subdivide noisy edges rather than emitting a straight two-point line.
      *
-     * Off is the cheap path and reproduces the original generator's output,
-     * which shipped with subdivision commented out and therefore drew every
-     * cell boundary straight. On gives the ragged, natural coastlines the
-     * algorithm was written for, at the cost of a few extra points per edge.
+     * Off is the cheap path: every cell boundary is a straight two-point edge,
+     * as Amit Patel's original generator drew them. On gives the ragged, natural
+     * coastlines the algorithm was written for, at the cost of a few extra
+     * points per edge.
      */
     bool subdivide_noisy_edges = true;
 };
@@ -2790,6 +2841,8 @@ inline double grid_to_meters(const MapConfig& config, double grid) {
     return grid * config.meters_per_grid_unit;
 }
 
+inline double sphere_radius(const MapConfig& config);
+
 /**
  * @brief The render resolution the world extent and `meters_per_pixel` imply.
  *
@@ -2801,8 +2854,6 @@ inline double grid_to_meters(const MapConfig& config, double grid) {
  * @param config Supplies the grid size and both scale factors.
  * @return The side length in pixels, at least 1.
  */
-inline double sphere_radius(const MapConfig& config);
-
 inline int derive_image_size(const MapConfig& config) {
     // A sphere renders equirectangular: `image_size` is the width, the equator's length.
     const double grid_extent = config.topology == MapTopology::Sphere
@@ -2920,11 +2971,44 @@ struct BiomePalette {
         glm::vec3(168, 164, 158),  // Regolith
         glm::vec3(76, 78, 86),     // BasaltPlain
         glm::vec3(118, 44, 26),    // LavaField
-        glm::vec3(212, 186, 94)    // SulfurFlat
+        glm::vec3(212, 186, 94),   // SulfurFlat
+        glm::vec3(150, 96, 54),    // TholinDune
+        glm::vec3(206, 220, 230),  // IceBedrock
+        glm::vec3(226, 238, 248)   // NitrogenFrost
     };
 
     /** @brief Colour of river strokes. */
     glm::vec3 river_color = glm::vec3(94, 182, 223);
+    /**
+     * @brief One colour per `SurfaceFluid`, for a body of liquid that is not water.
+     *
+     * A biome says what the GROUND is, so `biome_colors` cannot answer what is standing on it:
+     * a sea and a lava lake are both `Biome::Ocean` to the classifier, so without this they
+     * would both be painted the ocean's blue. Indexed by `static_cast<std::size_t>(fluid)`,
+     * with slot 0 at `river_color`'s blue so a water map reads as water.
+     *
+     * A renderer reads this for a wet pixel's fluid, and `fluid_color()` is the accessor.
+     */
+    std::array<glm::vec3, k_surface_fluid_count> fluid_colors = {
+        glm::vec3(94, 182, 223),   // Water
+        glm::vec3(188, 68, 28),    // Lava -- incandescent, not the cooled crust
+        glm::vec3(58, 62, 72),     // Methane -- near-black, a dark mirror
+        glm::vec3(120, 142, 150),  // Ammonia -- pale slush
+        glm::vec3(96, 118, 138),   // Nitrogen -- clear over dark ice
+        glm::vec3(196, 198, 110),  // Acid -- sickly yellow-green
+        glm::vec3(30, 26, 24)      // Tar -- black and matte
+    };
+
+    /**
+     * @brief The colour of a body of `fluid`; `fluid_colors[0]` for anything out of range.
+     *
+     * @param fluid Any `SurfaceFluid`.
+     * @return Its colour, 0-255 per component.
+     */
+    glm::vec3 fluid_color(SurfaceFluid fluid) const {
+        const std::size_t i = static_cast<std::size_t>(fluid);
+        return i < fluid_colors.size() ? fluid_colors[i] : fluid_colors[0];
+    }
     /**
      * @brief Colour of a `RoadClass::Road` stroke.
      *

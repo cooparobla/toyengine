@@ -675,7 +675,7 @@ COOPA_TEST(lava_columns_mesh_into_the_still_surface_and_say_so) {
     build_chunk_water(pad, params, still, flowing);
     expect(flowing.positions.empty(), "lava is still, so it never meshes into the flowing surface");
     expect(!still.positions.empty(), "lava meshes into the still surface");
-    expect(still.lava, "and the still surface reports that it is lava, not water");
+    expect(still.lava(), "and the still surface reports that it is lava, not water");
 }
 
 COOPA_TEST(a_water_chunk_never_claims_to_be_lava) {
@@ -696,5 +696,5 @@ COOPA_TEST(a_water_chunk_never_claims_to_be_lava) {
     }
     ChunkWaterData still, flowing;
     build_chunk_water(pad, params, still, flowing);
-    expect(!still.positions.empty() && !still.lava, "ordinary water is not flagged as lava");
+    expect(!still.positions.empty() && !still.lava(), "ordinary water is not flagged as lava");
 }

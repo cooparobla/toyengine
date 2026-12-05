@@ -85,10 +85,12 @@ holds more than one:
 | Format | Spells `-1.0` as | Reproduces |
 |---|---|---|
 | `fmt_num` (default) | `-1.0` | scenes, objects, materials, and `tools/gen_water_grid_mesh.py`'s meshes |
-| `fmt_g6` | `-1` | `tools/mesh_yaml.py`'s tile meshes |
+| `fmt_g6` | `-1` | the tile meshes, and everything `write_mesh` writes -- it defaults to this |
 
-`tools/mesh_yaml.py`'s docstring claimed its format matched `gen_water_grid_mesh.py`; it did
-not, and the files on disk differ accordingly. `tests/test_mesh_matches_committed.py` pins both
-down by regenerating `assets/meshes/water/water_grid.yaml` and comparing it byte for byte, which
-is what makes it safe to port the existing generators onto this package: adopting it must not
-rewrite a single committed asset.
+The two spellings are not interchangeable, and the files on disk differ accordingly. Two tests
+hold the line, which is what makes it safe to port the existing generators onto this package:
+adopting it must not rewrite a single committed asset. `tests/test_mesh_matches_committed.py`
+regenerates `assets/meshes/water/water_grid.yaml` and compares it byte for byte;
+`tests/test_mesh_format_is_pinned.py` does the same for the mesh spelling against a committed
+reference, which is the only record of it -- the writer that produced every committed mesh is
+gone, so the reference cannot be re-derived.

@@ -18,7 +18,7 @@ The graph's geometry is built before any pass runs and none of them change it; a
 annotates cells, corners and edges.
 
 That single fixed signature is also why `generate_async()` checks for cancellation
-*between* passes rather than inside one: threading a token through fourteen `execute()`
+*between* passes rather than inside one: threading a token through fifteen `execute()`
 methods would change the contract every pass is written to, to shave at most one pass off
 the latency — and the longest pass is roughly 50 ms. Nothing in here runs in parallel
 either. Generation is about 140 ms against some 10 s of export, so there is nothing to win,
@@ -35,17 +35,18 @@ over ground the earlier ones already claimed. Every pass that draws randomness s
 | 1 | [`pass_water.h`](./pass_water.h) | `water`, `ocean` on corners and cells | the island noise field, the `border` flag |
 | 2 | [`pass_coast.h`](./pass_coast.h) | `coast`; refines corner `ocean`/`water` | pass 1 |
 | 3 | [`pass_elevation.h`](./pass_elevation.h) | `elevation`, `downslope`, `water_level` | pass 2 |
-| 4 | [`pass_temperature.h`](./pass_temperature.h) | `temperature` | pass 3 |
-| 5 | [`pass_rivers.h`](./pass_rivers.h) | `river` on corners and edges; `MapGraph::rivers` | pass 3 |
-| 6 | [`pass_valleys.h`](./pass_valleys.h) | rewrites `elevation` and `downslope` | pass 5 |
-| 7 | [`pass_moisture.h`](./pass_moisture.h) | `moisture` | pass 5 |
-| 8 | [`pass_biomes.h`](./pass_biomes.h) | `MapCenter::biome` | passes 4, 6 and 7 |
-| 9 | [`pass_roads.h`](./pass_roads.h) | `MapEdge::road`, `road_class`, `traffic`, `bridge`; `MapGraph::roads` | passes 5, 6 and 8 |
-| 10 | [`pass_regions.h`](./pass_regions.h) | `MapGraph::regions`, `countries`; cell `region`/`country` | passes 6 and 8 |
-| 11 | [`pass_towns.h`](./pass_towns.h) | `MapGraph::towns` | passes 8, 9 and 10 |
-| 12 | [`pass_landmarks.h`](./pass_landmarks.h) | `MapGraph::landmarks` | passes 8, 10 and 11 |
-| 13 | [`pass_caves.h`](./pass_caves.h) | `MapGraph::caves` | passes 6 and 10 |
-| 14 | [`pass_noisy_edges.h`](./pass_noisy_edges.h) | `noisy_points0`, `noisy_points1` | pass 8 |
+| 4 | [`pass_volcanoes.h`](./pass_volcanoes.h) | `MapGraph::volcanoes` | pass 3, `natural.volcano_*` |
+| 5 | [`pass_temperature.h`](./pass_temperature.h) | `temperature`, `warmth` on corners and cells | passes 3 and 4 |
+| 6 | [`pass_rivers.h`](./pass_rivers.h) | `river` on corners and edges; `MapGraph::rivers` | pass 3 |
+| 7 | [`pass_valleys.h`](./pass_valleys.h) | rewrites `elevation` and `downslope` | pass 6 |
+| 8 | [`pass_moisture.h`](./pass_moisture.h) | `moisture` | pass 6 |
+| 9 | [`pass_biomes.h`](./pass_biomes.h) | `MapCenter::biome` | passes 5, 7 and 8 |
+| 10 | [`pass_roads.h`](./pass_roads.h) | `MapEdge::road`, `road_class`, `traffic`, `bridge`; `MapGraph::roads` | passes 6, 7 and 9 |
+| 11 | [`pass_regions.h`](./pass_regions.h) | `MapGraph::regions`, `countries`; cell `region`/`country` | passes 7 and 9 |
+| 12 | [`pass_towns.h`](./pass_towns.h) | `MapGraph::towns` | passes 9, 10 and 11 |
+| 13 | [`pass_landmarks.h`](./pass_landmarks.h) | `MapGraph::landmarks` | passes 9, 11 and 12 |
+| 14 | [`pass_caves.h`](./pass_caves.h) | `MapGraph::caves` | passes 7 and 11 |
+| 15 | [`pass_noisy_edges.h`](./pass_noisy_edges.h) | `noisy_points0`, `noisy_points1` | pass 9 |
 
 ---
 
@@ -117,7 +118,29 @@ cell is the bed; `MapCenter::water_level` states the surface, which unlike a bed
 its own surface. It has to happen here rather than in the water pass, which is where sea and
 lake are told apart but which runs first and has no heights to level against.
 
-### 4. Temperature ([`pass_temperature.h`](./pass_temperature.h))
+### 4. Volcanoes ([`pass_volcanoes.h`](./pass_volcanoes.h))
+
+Writes `MapGraph::volcanoes`, one record per vent, when `natural.volcanoes` is above zero.
+
+The cone shape is not this pass's: it lives in the analytic `volcano_field_()` the surface
+samples per point, so a vent stays crisp at whatever resolution a consumer bakes at instead of
+coming out the size of a Voronoi cell. What needs a pass is the **list** — a plume stands at a
+vent, a crust is thinned from beneath by one, a probe scene is pointed at one, and a test has to
+find one to measure it, and none of those can re-derive it. Searching a baked heightfield for
+local maxima would find mountains too, and `LandmarkKind::Volcano` is descriptive (a summit that
+happens to stand on volcanic ground) and reads the *stored* cell elevation, which the analytic
+field never touches.
+
+The list cannot drift from the field because the pass places nothing of its own: it enumerates
+the same hash lattice the field reads, through the same `volcano_site_()`, and then evaluates the
+field itself at each candidate. A recorded `height`/`radius` is the rise the surface actually
+applies, not a prediction of it. Enumeration walks `centers` rather than a coordinate range,
+which is what makes it topology-agnostic — a plane has bounds and a globe has none, but both have
+a `centers` array. No randomness of its own: every decision comes from integer hashing, and the
+candidate order is fixed by a `coopa::maps::sort` over the packed lattice keys rather than by the
+order the triangulation happens to visit them in.
+
+### 5. Temperature ([`pass_temperature.h`](./pass_temperature.h))
 Latitude band, minus an altitude lapse rate, plus a noise field, plus a global offset.
 Without it biomes are classified on elevation and moisture alone, which leaves a third of
 the table unreachable and puts deserts at the pole. Latitude runs along **y**, so a map
@@ -135,7 +158,14 @@ Altitude still can, which is what should happen to a mountain.
 `temperature_offset` shifts every sample, so an ice age and a hothouse are one number apart
 on the same map. `temperature_falloff` shapes only the temperate half of the curve.
 
-### 5. Rivers ([`pass_rivers.h`](./pass_rivers.h))
+It also writes `warmth`, which is not `temperature`: the heat reaching a cell from the vents
+under it, scaled by `natural.volcano_warmth` and reaching `k_warmth_reach` (2.2) vent radii.
+Deliberately a separate quantity — the Whittaker diagram was drawn against latitude, altitude and
+climate noise, and a vent that could push a cell into rain forest would be wrong twice over. Only
+the profiles that freeze their water consult it, to decide whether a patch of that ice is molten
+instead.
+
+### 6. Rivers ([`pass_rivers.h`](./pass_rivers.h))
 Sample sources uniformly, reject any outside the source elevation band, and walk
 `downslope` until the water. The attempt count is bounded, so a map with no qualifying land
 logs a shortfall rather than hanging.
@@ -169,7 +199,7 @@ The water *surface* a river is drawn at is not decided here — it is
 after generation, because "only ever falls", "meets the sea" and "agrees at a confluence" are
 none of them properties a single segment can check.
 
-### 6. Valleys ([`pass_valleys.h`](./pass_valleys.h))
+### 7. Valleys ([`pass_valleys.h`](./pass_valleys.h))
 The only pass that rewrites `elevation` after pass 3, and it has to be: rivers erode, but
 elevation is computed *before* rivers are routed — it has to be, the routing follows
 `downslope` — so without this the height field has no idea a river pass ever ran, and the
@@ -198,15 +228,17 @@ into ties, and `downslope` points down a height field the carve has since change
 Setting `river_incision_m` to 0 reproduces the uncarved height field byte for byte, which
 is what the layer test asserts.
 
-### 7. Moisture ([`pass_moisture.h`](./pass_moisture.h))
+### 8. Moisture ([`pass_moisture.h`](./pass_moisture.h))
 Lakes and rivers seed the field; the ocean deliberately does not, so a desert can sit
 behind a coastal range. Diffuse outward losing a tenth per hop, pin ocean and coast wet,
 then rank-normalise so every map spans the full range.
 
-### 8. Biomes ([`pass_biomes.h`](./pass_biomes.h))
-Delegates to `classify_biome()` in [`../biome.h`](../biome.h), which branches on
-temperature first, then elevation, then moisture — about 37 biomes rather than the
-original 18.
+### 9. Biomes ([`pass_biomes.h`](./pass_biomes.h))
+Delegates to `classify_biome()` in [`../biome.h`](../biome.h). Under the default
+`biome_profile: temperate` it branches on temperature first, then elevation, then moisture — 40
+biomes rather than the original 18. Six other `BiomeProfile`s sort ground no earthlike climate
+describes, and the pass hands `classify_biome()` the profile and the cell's `warmth` along with
+the climate.
 
 **A water cell always gets a water biome** — `Ocean`, `Lake` or `Ice`, and nothing else.
 This is not cosmetic. The biome and composite layers are coloured by *biome*, not by
@@ -229,7 +261,7 @@ land", which is where lakes sit, since a lake is a basin. A table test on `class
 alone cannot catch a mismatch here, because it is the arguments that are rescaled and not
 the function.
 
-### 9. Roads ([`pass_roads.h`](./pass_roads.h))
+### 10. Roads ([`pass_roads.h`](./pass_roads.h))
 Roads are *routed*, not drawn. Every Delaunay edge gets a travel cost from the ground
 either side of it — distance scaled by slope, height and how rough the biome is, plus a
 volume-scaled charge to ford or bridge a river and a high but finite one to step into
@@ -271,14 +303,14 @@ rivers, and the settlements placed two passes later land on the network because 
 passes read the same ground. The pass draws no randomness at all — terrain decides
 everything, so there is no stream to seed.
 
-### 10. Regions ([`pass_regions.h`](./pass_regions.h))
+### 11. Regions ([`pass_regions.h`](./pass_regions.h))
 Scatter country seeds across the land, then claim territory by multi-source Dijkstra where
 climbing is expensive and crossing water more so — which is why the borders that emerge
 follow ridgelines and coasts instead of cutting across them. Each country is subdivided the
 same way, and any land the fill could not reach is adopted by its nearest claimant so no
 cell is left stateless. Countries draw a synthetic language; regions get a dialect of it.
 
-### 11. Towns ([`pass_towns.h`](./pass_towns.h))
+### 12. Towns ([`pass_towns.h`](./pass_towns.h))
 Score land cells on biome habitability (`biome_habitability()` in
 [`../biome.h`](../biome.h), the same table the road pass ranks hubs with), low ground, and
 access to sea, river or road;
@@ -317,7 +349,10 @@ that matters:
   uniformly from a full turn. That alone puts **83%** of buildings fronting a street, against
   **51%** with random yaws; a row is only legible if its neighbours agree with it. Position stays
   jittered, which is what keeps the layout off a lattice — that is a property of where
-  buildings sit, not of which way they face.
+  buildings sit, not of which way they face. A planned town is the exception: `grid_align_m`
+  snaps a plot's centre to a pitch and its yaw to the nearest quarter turn, *before* the
+  placement test rather than after, so a snapped plot is tested where it will stand. 0 (the
+  default) leaves the layout organic.
 - **Buildings are kept off the carriageway.** `can_place_()` tests every candidate against
   the cell's streets and the road polylines passing through it, at half the roadway's width
   plus `street_clearance_m`, and frontage plots are set back by their own rotated size rather
@@ -345,7 +380,7 @@ one.
 The upstream generator this ports has no working town pass; the scoring, placement and
 layout here are mapcoopa's own.
 
-### 12. Landmarks ([`pass_landmarks.h`](./pass_landmarks.h))
+### 13. Landmarks ([`pass_landmarks.h`](./pass_landmarks.h))
 Natural features are *read off* the terrain rather than sprinkled onto it — a peak is a cell
 higher than all its neighbours, a waterfall a river edge with a real drop across it — so they
 always agree with the map they sit on. Ruins go where people could live but do not, giving
@@ -353,7 +388,7 @@ the world a past. Every kind is checked against `landmark_suits_biome()`, and no
 may take more than a fifth of the budget: ranking alone lets whichever signature happens to
 be commonest swallow every slot, and the result is forty hot springs and no coastline.
 
-### 13. Caves ([`pass_caves.h`](./pass_caves.h))
+### 14. Caves ([`pass_caves.h`](./pass_caves.h))
 The only feature that exists *below* the map rather than on it, and the first thing in the
 module that has two heights at one position rather than one.
 
@@ -440,7 +475,7 @@ deserve different names.
 pass that rewrites elevation after pass 3 — and it wants regions, so it can name itself in
 the local dialect the way `PassTowns` does. Nothing reads caves, so nothing needs it earlier.
 
-### 14. Noisy Edges ([`pass_noisy_edges.h`](./pass_noisy_edges.h))
+### 15. Noisy Edges ([`pass_noisy_edges.h`](./pass_noisy_edges.h))
 Redraw each cell boundary as a path that wanders inside the quadrilateral formed by the
 Voronoi edge and the two cell sites, recursively, to a depth of three. Both neighbouring
 cells read the same edge, so they can never disagree about where their shared border runs.

@@ -79,14 +79,13 @@ COOPA_TEST(buildings_do_not_overlap) {
 /**
  * @brief Nothing is built on a street or a road.
  *
- * The test this needed and did not have. `can_place_()` kept buildings inside their cell, clear
- * of water and clear of each other -- and said nothing at all about the roadways, so **37% of
- * buildings stood on a lane and 18% on a road** while every layout test passed.
+ * `can_place_()` has to clear the roadways as well as the cell, the water and the other
+ * buildings. Without the roadway term the layout tests all still pass while roughly 37% of
+ * buildings stand on a lane and 18% on a road.
  *
- * Tested against the *whole footprint* rather than its corners, because that was the second half
- * of the same bug: a corner test misses a street crossing the middle of a large plot, where all
- * four corners are further from the centreline than the clearance, and misses a short road
- * segment lying wholly inside one.
+ * Tested against the *whole footprint* rather than its corners: a corner test misses a street
+ * crossing the middle of a large plot, where all four corners are further from the centreline
+ * than the clearance, and misses a short road segment lying wholly inside one.
  */
 COOPA_TEST(nothing_is_built_on_a_roadway) {
     const MapGenerator& generator = shared_world();
@@ -193,8 +192,8 @@ COOPA_TEST(building_sizes_span_the_range) {
     const MapConfig& config = generator.config();
 
     // Footprints are stored in grid units and configured in metres, so everything here is
-    // compared in grid units. (The monolithic suite seeded the running min/max with the metre
-    // values, which made the spread check below vacuous.)
+    // compared in grid units -- the seeds and the bounds both go through meters_to_grid().
+    // Seeding the running min/max with the metre values instead makes the spread check vacuous.
     const double min_size = meters_to_grid(config, config.towns.building_size_min_m);
     const double max_size = meters_to_grid(config, config.towns.building_size_max_m);
     double smallest = max_size;
@@ -204,6 +203,8 @@ COOPA_TEST(building_sizes_span_the_range) {
         for (const MapBuilding& building : town.buildings) {
             ASSERT_TRUE(building.width >= min_size - 1e-9);
             ASSERT_TRUE(building.width <= max_size + 1e-9);
+            // Square, because `building_aspect_max` defaults to 1 and this world leaves it
+            // there. A world that asks for rectangles is the case below.
             ASSERT_TRUE(std::abs(building.width - building.height) < 1e-9);
             smallest = std::min(smallest, building.width);
             largest = std::max(largest, building.width);
@@ -213,4 +214,39 @@ COOPA_TEST(building_sizes_span_the_range) {
     ASSERT_TRUE(count > 0);
     // Actually varied, not one size repeated -- the range has to be used.
     ASSERT_TRUE(largest - smallest > (max_size - min_size) * 0.5);
+}
+
+COOPA_TEST(an_aspect_above_one_draws_rectangles_inside_the_size_band) {
+    // A settlement of one repeated square reads as a lattice of identical boxes however well its
+    // rows are laid, so `building_aspect_max` lets the depth be drawn independently of the
+    // frontage. The band still bounds it: a depth drawn past the largest plot is clamped back,
+    // so no aspect can put a footprint outside the configured sizes.
+    MapConfig config = world_config();
+    config.towns.building_aspect_max = 1.8;
+    MapGenerator generator(config, maps_logger());
+    generator.generate();
+
+    const double min_size = meters_to_grid(config, config.towns.building_size_min_m);
+    const double max_size = meters_to_grid(config, config.towns.building_size_max_m);
+    std::size_t count = 0;
+    std::size_t oblong = 0;
+    double widest_ratio = 1.0;
+    for (const MapTown& town : generator.graph().towns) {
+        for (const MapBuilding& building : town.buildings) {
+            ASSERT_TRUE(building.width >= min_size - 1e-9);
+            ASSERT_TRUE(building.width <= max_size + 1e-9);
+            ASSERT_TRUE(building.height >= min_size - 1e-9);
+            ASSERT_TRUE(building.height <= max_size + 1e-9);
+            const double ratio = building.height / building.width;
+            widest_ratio = std::max(widest_ratio, ratio);
+            if (std::abs(building.width - building.height) > 1e-9) ++oblong;
+            ++count;
+        }
+    }
+    ASSERT_TRUE(count > 0);
+    // Most of them, not a lucky one: the draw is uniform over [1, aspect_max], and only a plot
+    // whose depth clamped back to its own frontage comes out square.
+    ASSERT_TRUE(oblong * 2 > count);
+    // And never deeper than asked for, allowing for the clamp into the band.
+    ASSERT_TRUE(widest_ratio <= config.towns.building_aspect_max + 1e-9);
 }

@@ -2,7 +2,9 @@
 
 ## Building and testing during changes
 
-The engine (`src/toyengine/`) and editor (`src/editor/`) are static libraries; `src/libs/` is header-only.
+The engine (`src/toyengine/`) and editor (`src/editor/`) are static libraries; the `src/libs/` coopa
+libraries are header-only (`INTERFACE`), each behind one ~20-line static TU that compiles its
+vendored single-header implementations and nothing of its own.
 A targeted rebuild is cheap, a broad one is not -- keep both rare and narrow.
 
 | Change | Typical rebuild |
@@ -13,14 +15,15 @@ A targeted rebuild is cheap, a broad one is not -- keep both rare and narrow.
 | everything, clean | ~7.5 min |
 
 **Use ccache.** Both build trees compile the same engine sources (a game project does
-`add_subdirectory(.libs/toyengine)`, so `habitat/build/` has its own copy of all ~101 engine
+`add_subdirectory(.libs/toyengine)`, so `habitat/build/` has its own copy of all ~180 engine
 objects), and the widely-included headers -- `toy_render_config.h`, `light_data.h`,
 `toy_render_pipeline.h` -- invalidate nearly every TU when touched. ccache turns the second
 compile of an unchanged TU into a copy, which is most of what these rebuilds are.
 
 **Setup is already done -- do not redo it.** `max_size = 150G` lives in
-`~/.config/ccache/ccache.conf`, which is global and therefore covers every tree, and both live
-build trees (`toyengine/build`, `habitat/build`) already carry the launcher. Verify rather than
+`~/.config/ccache/ccache.conf`, which is global and therefore covers every tree, and every live
+build tree already carries the launcher -- an engine checkout's own `build/`, and each game
+project's (`habitat/build`, `planetoy/build`, and the rest). Verify rather than
 assume, per tree, in one command:
 
 ```bash
@@ -31,7 +34,7 @@ If it prints nothing, add the launcher **in place** -- never by wiping the tree:
 `cmake -B build -DCMAKE_CXX_COMPILER_LAUNCHER=ccache` reconfigures and keeps every existing
 object. A reverted edit, a branch switch, or the same header touched twice then come back from
 the cache instead of recompiling. A brand-new tree (a fresh game project) needs the flag on its
-very first `cmake -B`, or its ~101 engine objects compile from scratch for nothing.
+very first `cmake -B`, or its ~180 engine objects compile from scratch for nothing.
 
 **Do not read the hit rate as a score.** A long run of misses is the *correct* result while you
 edit a widely-included header -- every one of those TUs genuinely changed. Two numbers do mean
@@ -60,7 +63,7 @@ TU's command line and made them all cache-unique, which defeated sharing entirel
 **Pick ONE tree at the start of the session and iterate there.** `toyengine/build` has the
 whole test suite, so engine and editor work belongs there; build a game project's tree
 (`habitat/build`) only when you actually need to run or profile that game, and then go back.
-Building both for the same change costs two full engine compiles (~101 objects each) for
+Building both for the same change costs two full engine compiles (~180 objects each) for
 nothing -- ccache makes the second one a file copy, not free. Switching trees mid-session for
 no reason is the single easiest way to turn a 5 s edit-build loop into a 2 min one.
 
@@ -136,7 +139,7 @@ assumption that the cause is in *your* edits, and narrow before you change anyth
 
 1. One suite: `./build/tests/toyengine_tests --suite water_waves` (or
    `ctest --test-dir build -R water_waves`).
-2. Unit tier when the suite passes: `ctest --test-dir build -L unit -j8` (~10 s, 152 tests).
+2. Unit tier when the suite passes: `ctest --test-dir build -L unit -j8` (~10 s, 172 tests).
 3. GPU suites only for systems you touched: `ctest --test-dir build -L gpu -R <system> -j8`.
 4. The full suite (`ctest --test-dir build -j8`) once, when the work is finished.
 5. `ctest --test-dir build -R no_vulkan` -- instant, and the one that catches a raw Vulkan or
@@ -211,7 +214,7 @@ enforces the first three, because this section existed in prose before and prose
 targets, and a 20-worker JobEngine -- but only ~412 MB of host RSS, so two at once is ~825 MB
 against 25 GB free. `ctest -j8` is *two* of those at once (see the `-j` arithmetic above), which
 `SLOT gpu:2` caps machine-wide; adding a build or a manual engine run on top is what crosses the
-line. The editor UI suites dominate the clock: 32 of them are ~1,940 s of a ~2,110 s total, so
+line. The editor UI suites dominate the clock: 34 of them are ~1,940 s of a ~2,110 s total, so
 the full sweep is ~35 min serial (~19 min at `-j8`); start it once, at the end, and let it run
 alone.
 
@@ -246,7 +249,7 @@ costing a flat terrain one null compare:
 | Seam | For |
 |---|---|
 | `world/chunk_shaper.h` `ChunkShaper` | bending a chunk's geometry off the world plane, on its worker |
-| `world/terrain_params.h` `TerrainParams::surface_shader` | the shader a chunk's material asks for -- a terrain parameter, not a sixth policy virtual |
+| `world/terrain_params.h` `TerrainParams::surface_shader` + `face_tiles` | the shader a chunk's material asks for, and one face's width on a world stored as equal faces side by side -- terrain parameters, not a sixth and seventh policy virtual, because a shaper is handed nothing but `const TerrainParams&`. Both inert on a flat terrain |
 | `assets/shaders/terrain_styled.glsl` `TERRAIN_CURVED` | the shader side of the same bend: a project builds this body with the define, and `uv.y` carries "how far up it faces" instead of a height |
 | `world/tile_grid.h` `TileGrid` | a grid topology other than one flat square |
 | `world/terrain_system.h` policy virtuals | `stream_()`, `order_chunks_()`, `chunk_job_priority_()`, `relief_of_()`, `after_terrains_()` |
@@ -349,6 +352,7 @@ binary silently drops the new component.
 | an authored Bezier path on an object -- `CurveData` and every function that reads one (arc-length spacing, frames, authoring edits). There is no CurveSystem: nothing runs per frame | `src/toyengine/curve/` | [curve](../src/toyengine/curve/README.md) |
 | game interfaces in C++ -- `ImmScreen` on uicoopa's immediate layer, drawn from the game's current state each frame, so there is nothing to bind. YAML-authored screens are the `create-ui` skill | `src/toyengine/ui/` | [ui](../src/toyengine/ui/README.md) |
 | inventories and hotbars -- the engine-agnostic model (item definitions, fixed-capacity storage, add/remove/move/merge/swap/split) that a UI only VISUALISES; every mutation routes back through `Inventory` | `src/toyengine/item/` | [item](../src/toyengine/item/README.md) |
+| the components a SCENE is built from -- `CameraController`, `CharacterController` and its anim driver, `FootIK`, `Ragdoll`, the kinematic movers, `Destructible`/`Sliceable`/`Damageable` + `DestructionSystem`, `ClothRenderer` / `SkinnedMeshRenderer`, `SceneLink`, `Turntable` -- plus `register.cpp`, the one parser registry they are all wired through | `src/toyengine/scene/` | [scene](../src/toyengine/scene/README.md) |
 | engine lifecycle, scene loading, config | `src/toyengine/core/` | [core](../src/toyengine/core/README.md) |
 | paths, the `.caml` container, YAML read helpers, the user's settings file -- the leaf utilities every layer may use. Nothing here includes a `toyengine/` header from outside it, which is also why nothing depends back on `core/` | `src/toyengine/io/` | [io](../src/toyengine/io/README.md) |
 | vehicles -- suspension, tyres, drivetrain, steering | `src/libs/physxcoopa/physxcoopa/vehicle/` (header-only; the `Vehicle` component and `install_vehicle_system()` live in that library too, not in `src/toyengine/`) | [vehicle](../src/libs/physxcoopa/physxcoopa/vehicle/README.md) |
@@ -411,6 +415,8 @@ Start at [`src/editor/README.md`](../src/editor/README.md) (the developer tour) 
 | **a viewport tool** — gizmos, modal G/R/S, camera, picking | [`src/editor/viewport/`](../src/editor/viewport/README.md) |
 | **a modelling / sculpt / paint operation** | [`src/editor/mesh/`](../src/editor/mesh/README.md) — pure functions over `EditMesh`, unit-tested |
 | **a terrain brush** | [`src/editor/terrain/`](../src/editor/terrain/README.md) — pure functions over the terrain data |
+| **a bone / armature operation** — edit-armature selection, the operators, pose-channel math, bone picking | [`src/editor/rig/`](../src/editor/rig/README.md) — pure functions over a `RigModel`, the same split as `mesh/` and `terrain/` |
+| **the node-graph canvas** — graph-space layout, wires, hit priority, the graph edits themselves | [`src/editor/node/`](../src/editor/node/README.md) — pure functions over `toy::nodegraph::Graph`, carrying no procedural-geometry knowledge; `app/ui/node_graph.cpp` only turns clicks into calls |
 | **an instance-painting brush** | [`src/editor/instance/`](../src/editor/instance/instance_brush.h) — pure functions; the mode itself is `src/editor/app/ui/instance_paint.h` |
 | **visual presentation** — editor colours, metrics, chrome | `src/editor/app/editor_theme.h`, `src/editor/themes/`, [`src/editor/ui/`](../src/editor/ui/README.md) |
 | **a component inspector** — rows, widgets, ranges, defaults, sections | [`src/editor/schema/`](../src/editor/schema/README.md) ← *this is the one people mean by "upgrade the inspector"*. Keys in `component_schema.cpp`, their grouping in `component_sections.cpp`, hand-written blocks in `sections/` via `register_inspector_section()` |
@@ -430,7 +436,7 @@ ctest --test-dir build -L gpu -R "editor_<area>" -j4    # filtered: these take 5
 ```
 
 **Prefer `src/editor/<module>/` over `src/editor/app/`.** A new operation belongs in a pure,
-unit-testable function in `mesh/`, `terrain/`, `viewport/` or `core/`, with the panel doing only
+unit-testable function in `mesh/`, `rig/`, `terrain/`, `node/`, `viewport/` or `core/`, with the panel doing only
 input, layout and undo. That is why those directories carry the editor's test coverage and
 `app/ui/` carries almost none.
 
@@ -470,7 +476,7 @@ under `src/` imports it.
 
 ```bash
 cd python && uv sync                       # once; creates python/.venv
-uv run pytest                              # 120 tests, ~0.1 s -- no C++ build involved
+uv run pytest                              # 128 tests, ~0.1 s -- no C++ build involved
 uv run --project python tools/gen_prototype_grid.py    # a generator, from the engine root
 ```
 
@@ -481,7 +487,7 @@ so every project on the machine shares the one environment.
 |---|---|
 | **a new asset kind, or a typed builder for one** | `python/src/toyproject/assets/`, and `ASSET_DIRS` in `project.py` for its directory and suffix |
 | **the YAML spelling of anything** | `python/src/toyproject/yamlwrite.py` -- but read its docstring first: the layout and the number formats match the committed assets deliberately, and changing one rewrites every regenerated asset |
-| **a `tools/` generator** | port it onto the API while you are there (`gen_water_grid_mesh.py` and `gen_prototype_grid.py` are the worked examples); `tools/mesh_yaml.py` stays standalone for the nine that still import it under a bare `python3` |
+| **a `tools/` generator** | port it onto the API while you are there -- eleven of the generators are on it already, and `gen_water_grid_mesh.py` and `gen_prototype_grid.py` are the worked examples. `toyproject.write_mesh` is the tree's only shared mesh writer; `python/tests/test_mesh_format_is_pinned.py` holds its bytes against a committed reference, so adopting it rewrites no asset |
 | **a project's executables** | `templates/project/bin/` -- new projects get it. The six root `.sh` files stay at the root: `toyhub` and `hub_core.h` exec them by those exact paths |
 
 **Two traps:**

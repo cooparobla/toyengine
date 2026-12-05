@@ -128,7 +128,7 @@ public:
      *        at `min_distance` need different elevations, not a user's drag to find them. Only
      *        one needs setting; the other end holds whatever pitch_deg already is (the seed
      *        transform's, or the other field, if both are set). kUnset (the default) leaves
-     *        pitch entirely to the mouse/keys, as before.
+     *        pitch entirely to the mouse/keys.
      */
     float pitch_at_min_distance_deg = kUnset;
     /** @brief The other end of the zoom-coupled pitch range; see pitch_at_min_distance_deg. */
@@ -147,11 +147,35 @@ public:
      *
      * The tilt is a rotation of 90 degrees * this amount in the orbit's own meridian plane, so
      * it composes with a gravity field's frame the same way the rest of the orbit pose does.
-     * kUnset (the default) on both leaves the view pointed at the target, as before.
+     * kUnset (the default) on both leaves the view pointed at the target.
      */
     float tangent_at_min_distance = kUnset;
     /** @brief The other end of the zoom-coupled tangent range; see tangent_at_min_distance. */
     float tangent_at_max_distance = kUnset;
+
+    /**
+     * @brief The distance band both zoom-coupled curves above interpolate over, instead of the
+     *        whole `min_distance`..`max_distance` zoom range.
+     *
+     * The curves are linear in DISTANCE, which only reads as "coupled to the zoom" while the
+     * range is a few times its own near end. Over a range spanning orders of magnitude -- a rig
+     * whose zoom reaches from just off a surface out to a whole star system -- the near end is
+     * a fraction of a per cent of the far one, so every distance but the very furthest
+     * normalises to ~0 and the `*_at_min_distance` end is effectively held throughout. This pair
+     * is the band that matters: the curves reach their min end at `zoom_curve_near_distance`,
+     * their max end at `zoom_curve_far_distance`, and hold the max end everywhere beyond it.
+     *
+     * kUnset (the default) on both normalises over `min_distance`..`max_distance`, which is
+     * what a rig with a narrow range wants.
+     *
+     * A band authored COLLAPSED (`far <= near`) pins both curves to their max end. That is how a
+     * system deriving the band per target turns the coupling off for a target that has no band
+     * -- a camera in open space with nothing to tilt toward -- without overwriting the amounts
+     * the scene authored.
+     */
+    float zoom_curve_near_distance = kUnset;
+    /** @brief The far end of the zoom-coupled curves' band; see zoom_curve_near_distance. */
+    float zoom_curve_far_distance = kUnset;
 
     // --- Orbit input tuning ---
     float mouse_sensitivity      = 0.15f; /**< Degrees of yaw/pitch per pixel of mouse motion. */
@@ -278,22 +302,19 @@ public:
     glm::vec3 orbit_target() const { return resolve_target_(); }
 
     /**
-     * @brief Re-seeds the APPLIED pose from the raw `distance`/`yaw_deg`/`pitch_deg` targets.
-     *
-     * start() ends by doing exactly this, so that frame one draws at the authored pose with no
-     * drag lag. Anything that writes those three fields AFTER start() -- a sizer deriving them
-     * from the world, a Mount handing the camera over -- otherwise leaves the smoothed pose
-     * chasing from the authored value to the new one, visibly, at whatever rate
-     * `movement_smoothing` sets. Call this when the new pose should be where the camera already
-     * is, and do NOT call it when the chase is the point (a correction mid-play reads better
-     * easing in).
-     */
-    /**
-     * @brief Applies the current target, yaw, pitch and distance at once, with no drag.
+     * @brief Applies the current `target`, `yaw_deg`, `pitch_deg` and `distance` at once, with
+     *        no drag.
      *
      * Both halves: the pose the camera holds AND the point it orbits. A caller that has just
-     * written `target` and `distance` wants the camera there this frame, not easing in from
-     * where it used to be over the next second.
+     * written `target` and `distance` wants the camera there this frame, not easing in from the
+     * pose and pivot it currently holds over the next second.
+     *
+     * start() ends by doing exactly this, so that frame one draws at the authored pose with no
+     * drag lag. Anything that writes those fields AFTER start() -- a sizer deriving them from
+     * the world, a Mount handing the camera over -- otherwise leaves the smoothed pose chasing
+     * from the authored value to the new one, visibly, at whatever rate `movement_smoothing`
+     * sets. Call this when the new pose should be where the camera already is, and do NOT call
+     * it when the chase is the point (a correction mid-play reads better easing in).
      */
     void snap_to_targets();
 
@@ -380,6 +401,7 @@ private:
      */
     /** @brief The 0..1 look tilt for the current smoothed distance; see tangent_at_min_distance. */
     float tangent_amount_() const;
+    float zoom_curve_t_(float at_distance) const;
 
     bool field_frame_(const glm::vec3& target, glm::mat3& out);
 

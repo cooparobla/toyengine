@@ -235,7 +235,7 @@ struct ConeShape {
      * The budget and the ramp are different quantities and the cut needs them apart: the budget
      * decides which banks are attacked, the ramp decides how a bank of a given height feathers
      * out. Tying the ramp to the budget means a budget raised to reach a 24-step bank also makes
-     * every 3-step bank recover at a quarter of the slope it used to. Defaults to `max_delta` for
+     * every 3-step bank recover at a quarter of that slope. Defaults to `max_delta` for
      * the cones that genuinely want them equal.
      */
     float recovery_span = 0.0f;

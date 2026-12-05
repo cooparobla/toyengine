@@ -5,10 +5,10 @@
  *
  * `MapConfig`'s member defaults are the library's neutral starting point (a 50-cell rectangle).
  * The map the tools present as *the* default is a different, deliberate one: an 80-cell world of
- * continents with 55 rivers and 28 towns. It used to exist only as the CLI's `main()` overrides
- * layered under `assets/config.yaml`, so a host embedding the library (a game engine, the viewer)
- * could only reproduce it by copying both. `standard_config()` states it once; the CLI, the
- * viewer and any host start from it, and `presets_test.cpp` holds it to the shipped config file.
+ * continents with 55 rivers and 28 towns. `standard_config()` states it once, in the library,
+ * so a host embedding it (a game engine, the viewer) need not reconstruct it from the CLI's
+ * `main()` overrides and `assets/config.yaml` together. The CLI, the viewer and any host start
+ * from it, and `presets_test.cpp` holds it to the shipped config file.
  *
  * `derived_config()` is the other half every host needs: the values the CLI computes *after*
  * reading a config. Skip it and the same seed makes a different map -- the land/water field would

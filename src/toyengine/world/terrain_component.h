@@ -1,8 +1,8 @@
 /**
  * @file terrain_component.h
- * @brief The scene-authored `TileTerrain` component (formerly `Terrain`, still accepted): what
- *        mapcoopa world to generate, which tile set to build it from, how to tile it, and the
- *        runtime state the streaming system drives.
+ * @brief The scene-authored `TileTerrain` component (also spelled `Terrain`): what mapcoopa
+ *        world to generate, which tile set to build it from, how to tile it, and the runtime
+ *        state the streaming system drives.
  *
  * One of these on a SceneObject turns that object into the root of a streamed tile world. The
  * world is STORED (`field`, a TerraData in a `.terra` file): mapcoopa bakes it once from the
@@ -401,11 +401,12 @@ public:
     /**
      * @struct StyleEntry
      * @brief One distinct tile set the terrain uses (the library's "style"), resolved by the
-     *        parser from `tile_set` + `kind_tile_sets` (or the legacy `styles:` map).
+     *        parser from `tile_set` + `kind_tile_sets` (or from a `styles:` map, which names
+     *        each set itself).
      */
     struct StyleEntry {
-        std::string name;                  /**< For log lines: the set's path or legacy style name. */
-        std::string prefix;                /**< The tile-set object path (or a legacy mesh prefix). */
+        std::string name;                  /**< For log lines: the set's path, or the name a `styles:` map gave it. */
+        std::string prefix;                /**< The tile-set object path (or a bare mesh prefix). */
         bool        round_kind_corners = true; /**< The tile set's own `round_kind_corners`. */
     };
 
@@ -416,8 +417,8 @@ public:
      * @brief The style each surface kind's cells are shaped with, by style index; kinds not
      *        listed take `default_style`.
      */
-    std::array<int, k_tile_kind_count> kind_styles = {-1, -1, -1, -1, -1, -1, -1,
-                                                     -1, -1, -1, -1, -1, -1};
+    std::array<int, k_tile_kind_count> kind_styles = {-1, -1, -1, -1, -1, -1, -1, -1,
+                                                     -1, -1, -1, -1, -1, -1, -1, -1};
 
     /** @brief The style for kinds `kind_styles` leaves unassigned (-1 entries). */
     int default_style = 0;
@@ -552,7 +553,7 @@ public:
      * With this on, a chunk past the finest `field` tier's `screen_size` is built coarse (see
      * ChunkBuildJob::coarse_only) and promoted to a full build as the camera approaches, with a
      * dead band and a dwell so a drifting camera cannot churn it. Rebuilds share the ordinary
-     * chunk budget, so a promotion near the camera naturally beats a demotion on the limb.
+     * chunk budget, so a promotion near the camera naturally beats a demotion at the view radius.
      *
      * Off by default: it changes what the terrain holds in memory, and its water, colliders and
      * visibility cull all behave the same either way, so a scene opts in. Requires at least one
@@ -624,7 +625,7 @@ public:
      *        water at that level, once, on the same never-baked field the PNG import above
      *        fires on.
      *
-     * Water is per-tile data (TerraCell::water_kind / water_level), not a file, so until this
+     * Water is per-tile data (TileCell::water_kind / water_level), not a file, so until this
      * existed the only ways to put a lake on a heightmap terrain were painting it in Terrain
      * Mode or letting a MapGenerator bake write it -- neither of which a hand-authored,
      * headless scene can use. A separate planar WaterBody is NOT a substitute: it is a flat
@@ -633,7 +634,7 @@ public:
      * which only apply to the terrain's own water).
      *
      * The level is in the terrain's own LOCAL height space -- metres above the terrain object's
-     * origin, the same space as TerraCell::water_level and TerraData::ground_at_tile(), running
+     * origin, the same space as TileCell::water_level and TerraData::ground_at_tile(), running
      * 0..`height`. It is NOT a world Z: a terrain offset in Z by its Transform (as a scene does
      * to put a pan at world 0) would then silently produce no water at all, because no tile's
      * bed compares below a world-space level.
@@ -758,7 +759,6 @@ public:
      */
 
 
-    /** @brief True while a bake (map generation + fill) is in flight. */
     /**
      * @brief True while a map is being generated for this terrain, or applied to it.
      *
@@ -773,7 +773,6 @@ public:
     /** @brief True once there is data and the tile sets are baked -- i.e. chunks can build. */
     bool is_ready() const { return !field.empty() && library_.is_baked(); }
 
-    /** @brief The map sampler from the last bake (built once a bake has run this session). */
     /**
      * @brief The map last applied to this terrain, or null if none ever was.
      *

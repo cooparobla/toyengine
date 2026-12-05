@@ -135,11 +135,11 @@ COOPA_TEST(entering_pen_mode_on_a_groom_lands_on_a_guide) {
 /**
  * @brief A freshly created guide keeps drawing once Pen Mode moves on.
  *
- * `add_hair_guide_()` used to build its Curve from the plain schema default, whose
+ * `add_hair_guide_()` must not build its Curve from the plain schema default, whose
  * `always_show` is `false` -- fine for a general-purpose path, wrong for a guide, which exists
- * only to be looked at. The guide drew fine while it was the Pen's own target (every curve is
- * visible in Pen Mode so the Select tool has something to click), then vanished the moment
- * editing moved elsewhere, because it was neither the target nor the document selection. Every
+ * only to be looked at. With that default the guide draws while it is the Pen's own target
+ * (every curve is visible in Pen Mode so the Select tool has something to click), then vanishes
+ * the moment editing moves elsewhere, being neither the target nor the document selection. Every
  * hand-authored guide in the demo scenes sets `always_show: true` for exactly this reason.
  */
 COOPA_TEST(a_new_guide_keeps_drawing_once_pen_mode_moves_on) {
@@ -176,10 +176,10 @@ COOPA_TEST(a_new_guide_keeps_drawing_once_pen_mode_moves_on) {
 /**
  * @brief A guide point clicked onto the scalp lands ON it, not on the ground plane behind it.
  *
- * place_at_() used to answer every click with a ray/ground-plane intersection at a fixed world
- * height, regardless of what was actually under the cursor -- so a scalp that stands clear of
- * the ground (lifted on a stand, mounted on a wall) was see-through: a click square on its
- * silhouette placed the point on the floor, metres behind the mesh it looked like you were
+ * place_at_() must not answer a click with a ray/ground-plane intersection at a fixed world
+ * height regardless of what is actually under the cursor -- that makes a scalp standing clear
+ * of the ground (lifted on a stand, mounted on a wall) see-through: a click square on its
+ * silhouette puts the point on the floor, metres behind the mesh it looked like you were
  * drawing on.
  */
 COOPA_TEST(a_guide_point_lands_on_the_scalp_mesh_not_the_ground_behind_it) {

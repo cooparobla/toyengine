@@ -256,7 +256,7 @@ COOPA_TEST(removing_the_declaring_scene_tears_its_sub_view_down) {
     require(engine.scene_manager().scenes().size() > base_scenes + 1,
             "the pushed scene brought a sub-scene with it");
 
-    // ...and leaving it. Ticking after this is what used to read the freed host.
+    // ...and leaving it. Ticking after this is what would read a freed host.
     engine.remove_scene(play);
     tick_frames(engine, 12);
 

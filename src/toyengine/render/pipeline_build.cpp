@@ -944,7 +944,7 @@ void ToyRenderPipeline::build_post_chain_(coopa::gfx::pipeline::RenderPass* swap
 
     // Single source of truth for everything downstream of post_target_/aa_target_ -- same
     // pattern as post_source_view/pre_volumetrics_view_typed_ above. aa_target_ is null whenever
-    // aa_mode == "off", so this collapses to post_target_ exactly as before AA existed.
+    // aa_mode == "off", so this collapses to post_target_ whenever AA is off.
     coopa::gfx::TextureView display_source_view =
         aa_target_ ? aa_target_->color_view_typed()
                    : post_target_.color_image_object()->view_typed();

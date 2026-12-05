@@ -66,6 +66,16 @@ std::array<coopa::ui::imm::Box, 4> quadrant_layout(const coopa::ui::imm::Box& ar
                                                     QuadrantSplit split = {});
 
 /**
+ * @struct QuadrantDividers
+ * @brief Where the two dividers of a quadrant arrangement may be grabbed.
+ */
+struct QuadrantDividers {
+    /** @brief Splits a row left-from-right; empty (w or h of 0) when no row is split. */
+    coopa::ui::imm::Box vertical{};
+    /** @brief Splits a column top-from-bottom; empty when no column is split. */
+    coopa::ui::imm::Box horizontal{};
+};
+/**
  * @brief The two dividers' grab rects for an arrangement, or empty boxes where there is no
  *        divider to drag.
  *
@@ -79,13 +89,8 @@ std::array<coopa::ui::imm::Box, 4> quadrant_layout(const coopa::ui::imm::Box& ar
  * @param open  Which slots hold a panel.
  * @param split Where the dividers sit.
  * @param grab  Thickness of a divider's grab strip, in the area's units.
+ * @return Both grab rects; see QuadrantDividers.
  */
-struct QuadrantDividers {
-    /** @brief Splits a row left-from-right; empty (w or h of 0) when no row is split. */
-    coopa::ui::imm::Box vertical{};
-    /** @brief Splits a column top-from-bottom; empty when no column is split. */
-    coopa::ui::imm::Box horizontal{};
-};
 QuadrantDividers quadrant_dividers(const coopa::ui::imm::Box& area, const std::array<bool, 4>& open,
                                    QuadrantSplit split = {}, float grab = 10.0f);
 

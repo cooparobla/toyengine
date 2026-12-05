@@ -270,8 +270,8 @@ COOPA_TEST(selecting_a_preset_switches_and_replays_it) {
     expect(live == 1, "presets: exactly one preset subtree is active (" + std::to_string(live) + ")");
 
     // Exactly one preset is live, and the switcher knows which. The panel draws the outline
-    // from this index, so "two look selected at once" -- the bug the authored version had,
-    // where two buttons were stuck in the theme's Primary role -- is no longer expressible.
+    // from this index, so "two look selected at once" is not expressible: the outline follows
+    // one index rather than a per-button theme role an author can set on two buttons at once.
     expect(sw->selected() >= 0 && sw->selected() < static_cast<int>(sw->presets.size()),
            "presets: the live index is in range (" + std::to_string(sw->selected()) + ")");
 
@@ -366,8 +366,8 @@ COOPA_TEST(wetness_reaches_opaque_materials_but_only_opt_in_ones) {
 
 COOPA_TEST(a_local_source_lays_snow_with_no_snowfall) {
     // Global cover is 0 in this scene and the weather never snows. The cover layer, the deep
-    // snow height and the trench upload all used to short-circuit on exactly that, so this is
-    // the assertion that the widened gates actually work.
+    // snow height and the trench upload would each short-circuit on exactly that if their gate
+    // read the global cover alone, so this is the assertion that all three read a local source.
     ScopedEnv fixed_dt("FIXED_DT", "0.016666667");
     ScopedEnv no_input("NO_INPUT", "1");
     toy::core::AppConfig config = make_test_config(k_env_demo, 640, 360, 640, 360);

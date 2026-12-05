@@ -580,11 +580,11 @@ COOPA_TEST(body_never_crosses_the_drawn_garment) {
         const std::vector<px::cloth::ClothCollider> colliders = demo.system->bone_colliders("jacket");
         // From frame 50: the garment is teleported onto its skinned pose when it is built and falls
         // onto the body from there, and a settling transient is not an artefact. 50 rather than the
-        // 20 this used to be, because the printed per-block profile says so -- the deepest reach of
-        // the whole run sits in the 25-49 block (12.5 mm) and the run settles to 4.9-9.7 mm from
-        // block 75 on. 20 frames was simply not the length of the transient it was trying to skip,
-        // and the worst block was the tail of the fall rather than anything the solver does in
-        // steady state.
+        // 20 a round number would suggest, because the printed per-block profile says so -- the
+        // deepest reach of the whole run sits in the 25-49 block (12.5 mm) and the run settles to
+        // 4.9-9.7 mm from block 75 on. 20 frames is simply not the length of the transient being
+        // skipped, and the worst block is the tail of the fall rather than anything the solver
+        // does in steady state.
         if (colliders.empty() || frame < 50 || (frame % 5) != 0) continue;
         for (std::size_t t = 0; t + 2 < surface.triangle_count() * 3; t += 3) {
             glm::vec3 tri[3];
@@ -641,7 +641,7 @@ COOPA_TEST(body_never_crosses_the_drawn_garment) {
     // Measured steady state once the fall is excluded is 4.9-9.7 mm by block, so this passes with
     // little room, and the accounting above explains only about half of the 9.7 mm. Read the
     // printed per-block profile before touching the bound: a REGRESSION moves every block, while
-    // the transient that used to fail this moved only the first.
+    // the settling transient moves only the first.
     expect(worst_inside < 0.01f, "probe: the drawn fabric never reaches inside the body (worst " +
                                      std::to_string(worst_inside) + " m in, " + inside_part + ")");
 }

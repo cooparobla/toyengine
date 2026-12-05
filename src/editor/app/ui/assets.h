@@ -212,7 +212,7 @@ public:
 private:
     void open_asset_now_(AssetType t, const fs::path& abs);
 
-    /** @brief Legacy string kinds (drops, menus) -> open_asset(). */
+    /** @brief String-keyed kinds (from drops and menus) -> open_asset(). */
     void open_asset_(const std::string& kind, const std::string& item);
 
 public:

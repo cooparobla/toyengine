@@ -118,10 +118,10 @@ COOPA_TEST(republished_textures_do_not_exhaust_the_material_pool) {
         peak = std::max(peak, engine.pipeline().material_set_count());
     }
 
-    // Within the pool it was sized for -- the assertion the pre-fix cache failed by aborting.
+    // Within the pool it was sized for -- a cache that grows past this aborts here.
     EXPECT_LE(peak, static_cast<std::size_t>(MaterialTextureCache::kMaxMaterialSets));
-    // ...and this run really does reach for more sets than the pool used to hold, so the check
-    // above cannot pass by the loop quietly failing to allocate anything.
+    // ...and this run really does reach for more than 64 sets, so the check above cannot pass
+    // by the loop quietly failing to allocate anything.
     EXPECT_GT(peak, std::size_t{64});
 
     // And the working set collapses back once the stale combinations go idle: kIdleFrames of

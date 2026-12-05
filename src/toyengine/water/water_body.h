@@ -21,6 +21,7 @@
 #ifndef TOYENGINE_WATER_WATER_BODY_H
 #define TOYENGINE_WATER_WATER_BODY_H
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -54,7 +55,18 @@ enum class WaterMode { Planar, Flowing };
  * `WaterSystem` branches on it. Every difference in behaviour is carried by a field below, which
  * is what lets a body be lava-ish (viscous, dim, hot) without being lava.
  */
-enum class FluidKind { Water, Lava };
+enum class FluidKind {
+    Water,     ///< Fresh or salt water. The default, and what every existing body is.
+    Lava,      ///< Molten rock: opaque, viscous, hot, and the only one that emits.
+    Methane,   ///< Liquid methane and ethane: clear, thin, near-black over dark ground.
+    Ammonia,   ///< An ammonia-water melt: pale, slushy, half-viscous.
+    Nitrogen,  ///< Liquid nitrogen: the clearest of them, over ice.
+    Acid,      ///< Concentrated sulphuric acid: dense, yellow-green, no life in it.
+    Tar        ///< Hydrocarbon sludge: black, matte, and barely flowing at all.
+};
+
+/** @brief Number of distinct `FluidKind` values. */
+inline constexpr std::size_t k_fluid_kind_count = 7;
 
 /**
  * @class WaterBody
@@ -252,11 +264,13 @@ void copy_water_settings(const WaterBody& from, WaterBody& to);
 /**
  * @brief Sets every field a fluid kind implies, leaving geometry and placement alone.
  *
- * One place where "what lava is" lives, so a scene, a terrain's `water_look` and a programmatic
- * body cannot each invent their own. Call it first and then override whatever the scene actually
- * authored -- the preset is a starting point, not a lock.
+ * One place where "what lava is" -- or methane, or tar -- lives, so a scene, a terrain's
+ * `water_look` and a programmatic body cannot each invent their own. Call it first and then
+ * override whatever the scene actually authored -- the preset is a starting point, not a lock.
  *
- * `FluidKind::Water` restores the component's own defaults, so switching a body back is not a
+ * **Every preset starts from the component's own defaults**, so a field a preset does not
+ * mention is water's rather than whatever the body carried before. That is what makes switching
+ * between two fluids safe in either direction, and `FluidKind::Water` a full reset rather than a
  * one-way door.
  *
  * @param body The body to configure.

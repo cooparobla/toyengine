@@ -72,7 +72,12 @@ register_inspector_section("Spinner.preview", [](imm::Context& ctx, SectionConte
 
 Registered under a bare type name it takes that component's whole inspector over (this is how
 `ParticleSystem` and `TileTerrain` are drawn); under `"<Type>.<id>"` it fills one section that
-names it in `custom`. Built-in drawers live in [`sections/`](sections/); a game project
+names it in `custom`. A drawer with no reach into the running editor lives in
+[`sections/`](sections/), listed explicitly by `register_builtin_sections()` -- that is
+`ProceduralGraph.inputs`, and currently only that. One that DOES reach in is registered where the
+panel it reaches into already lives, `app/editor_app.cpp`: `ParticleSystem` and `TileTerrain`
+(live particle counts, the tile-set browser), plus `Terrain`, `HeightmapTerrain.edit`,
+`InstancePainter.edit`, `Hair.guides` and `CharacterCloth.paint`. A game project
 registers its own beside its `register_component_schema()` call, under `#if TOY_EDITOR`.
 
 Render-settings fields carry three extra flags that have no equivalent for components:
@@ -110,9 +115,10 @@ like Vehicle's 17-key wheels), `capped(n)` (Add disables past `n` items).
 
 **`ShowWhen` works inside an item**, exactly as it does on a top-level field: an `item_fields`
 entry's `show` is checked against that item's own data, so one item schema can carry several
-mutually-exclusive key families (a TileTerrain LOD's `field` vs. `ratio` vs. `tile_set` keys,
-gated on a `mode` enum) instead of showing all of them at once with a tooltip explaining which
-are inert.
+mutually-exclusive key families gated on a `mode` enum instead of showing all of them at once
+with a tooltip explaining which are inert. A TileTerrain LOD's `field` / `ratio` / `tile_set`
+keys are the other case, not this one: the item carries no `mode`, all three are always shown,
+and each tooltip names the value that means "not this kind of level".
 
 **There is no per-element override marking.** `env.after_field` fires once per sub-row, same
 as any other field, but it is called with the *list's* key, not a per-element one

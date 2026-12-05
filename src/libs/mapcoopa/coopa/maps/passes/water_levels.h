@@ -318,9 +318,9 @@ inline std::vector<bool> enclosed_ocean_cells(const MapGraph& graph) {
  *   rank remap is exactly the height its bed rises to meet.
  * - **A lake** takes its **spill level**: the lowest cell on its shore, less
  *   `k_lake_spill_margin_m`. That is the height water poured into the basin would stop at, and
- *   the only one that keeps every shore above the water. (It used to be the highest bed in the
- *   body, which put a lake on a slope up to a hundred metres over the low side of its shore --
- *   water standing in the air.) Never below the sea it would otherwise drain into.
+ *   the only one that keeps every shore above the water. (The highest bed in the body is the
+ *   wrong choice: it puts a lake on a slope up to a hundred metres over the low side of its
+ *   shore -- water standing in the air.) Never below the sea it would otherwise drain into.
  * - **A lake's bed** becomes a basin: at least `MapConfig::lake_depth_m` under that surface
  *   anywhere, and deeper by `MapConfig::lake_bed_grade` for every metre in from the shoreline,
  *   to a floor of `MapConfig::lake_depth_max_m`. Lake cells are ranked with the land, so

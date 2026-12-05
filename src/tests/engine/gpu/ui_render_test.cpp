@@ -349,10 +349,9 @@ COOPA_TEST(glass_ui_demo_scene_renders_its_dock_and_backdrop) {
             std::to_string(dock_contrast) + ")");
 
     // grad_violet (#8b00ff) and grad_pink (#ff1493) are saturated hues no PBR-lit prop in this
-    // scene produces, and the screen used to paint them over the whole panel area as an opaque
-    // backdrop. Now they are a 16%-alpha scrim over the blurred world, so finding a patch of
-    // either AS ITSELF means the opaque gradient is back -- this assertion is the old one
-    // inverted on purpose, and it is what fails if the backdrop ever stops being the world.
+    // scene produces, and the screen draws them only as a 16%-alpha scrim over the blurred
+    // world. So finding a patch of either AS ITSELF means an opaque gradient is being painted
+    // over the panel area, which is what fails if the backdrop ever stops being the world.
     const long long violet_px = count_near_color(f, 139, 0, 255, 60);
     const long long pink_px = count_near_color(f, 255, 20, 147, 60);
     const bool no_gradient = expect(violet_px + pink_px < 200,

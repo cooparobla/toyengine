@@ -237,6 +237,9 @@ private:
         return noise;
     }
 
+    /** @brief What share of the floor's roughness the ceiling gets; see `rough_()`. */
+    static constexpr double k_roof_relief_share = 0.6;
+
     /**
      * @brief Piles breakdown on a span's floor and hangs pendants from its ceiling.
      *
@@ -248,9 +251,6 @@ private:
      * @param span The sample to roughen, already interpolated.
      * @param p    Where it was asked about, which is what makes the result coherent tile to tile.
      */
-    /** @brief What share of the floor's roughness the ceiling gets; see `rough_()`. */
-    static constexpr double k_roof_relief_share = 0.6;
-
     void rough_(CaveSpanSample& span, const MapPoint& p) const {
         if (relief_ <= 0.0) return;
         const double height = span.roof - span.floor;

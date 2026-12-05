@@ -131,7 +131,14 @@ struct ChunkWaterData {
     glm::mat4                  frame{1.0f};
     bool                       local_frame = false;
     /**
-     * @brief Whether this surface is lava rather than water.
+     * @brief What this surface is made of, as the column fluid code (`k_water_*`).
+     *
+     * `k_water_still` / `k_water_flowing` is the terrain's OWN fluid -- water on nearly every
+     * world, and whatever `TerrainComponent::water_look` names on one whose seas are something
+     * else -- while `k_water_lava` is molten rock, the one fluid that stands beside another on
+     * the same world (a vent's crater on an otherwise ordinary map). So the column's job is to
+     * name a fluid that DIFFERS from the terrain's, and anything it does not name the terrain
+     * answers for.
      *
      * Read off the COLUMNS, which is what makes it survive a reload: what fills a basin is
      * stored per tile, so a world opened from its `.terra` carries it exactly as a world that
@@ -139,7 +146,10 @@ struct ChunkWaterData {
      * a property of the moment the world was built, and a terrain that is loaded rather than
      * generated -- which is every terrain, the second time -- would come back as water.
      */
-    bool                       lava = false;
+    std::uint8_t               fluid_code = k_water_none;
+
+    /** @brief Whether this surface is molten rock. */
+    bool lava() const { return fluid_code == k_water_lava; }
 
     bool empty() const { return indices.empty(); }
     void clear() {
@@ -148,7 +158,7 @@ struct ChunkWaterData {
         depths.clear();
         wave_scales.clear();
         indices.clear();
-        lava = false;
+        fluid_code = k_water_none;
     }
 };
 
@@ -183,9 +193,14 @@ enum class WaterBand : std::uint8_t {
  * @param flowing Receives the rivers.
  * @param band    Which open band to read; `Outer` is the air over the ground, and reproduces
  *                exactly what a world with no roof in it has always built.
+ * @param still_lava Receives the still surface of a column-recorded divergent fluid (a crater's
+ *                lava pool on an otherwise ordinary world), as its own surface so its boundary
+ *                is the flooded tiles' own outline. Null merges it into `still` and flips that
+ *                whole surface's `fluid_code`, which paints every basin in the chunk with it.
  */
 void build_chunk_water(const ColumnPad& pad, const TerrainParams& params, ChunkWaterData& still,
-                       ChunkWaterData& flowing, WaterBand band = WaterBand::Outer);
+                       ChunkWaterData& flowing, WaterBand band = WaterBand::Outer,
+                       ChunkWaterData* still_lava = nullptr);
 
 /**
  * @brief Samples every column a chunk needs, including its one-tile neighbour skirt, from the
@@ -331,8 +346,8 @@ std::vector<std::uint8_t> tile_seam_locks(const TerrainParams& params, const Chu
  * @param library The chunk's baked tile library, needed to re-mesh any `style` level.
  * @param skip_field_levels How many of the finest `field` levels `mesh` ALREADY holds, because a
  *        coarse build (ChunkBuildJob::coarse_only) meshed one of them in place of the native
- *        geometry. 0 -- the default, and what every full build passes -- behaves exactly as
- *        before. Above 0, `table[0]` carries that level's own `screen_size` instead of LOD 0's,
+ *        geometry. 0 -- the default, and what every full build passes -- appends every
+ *        configured level. Above 0, `table[0]` carries that level's own `screen_size` instead of LOD 0's,
  *        the first `n` `field` levels are not appended again, and `ratio`/`style` levels are
  *        ignored outright (simplifying a quantised field mesh is meaningless, and a shaped
  *        world commonly skips `style` anyway).
@@ -370,11 +385,15 @@ const TerrainParams::ChunkLod* first_field_lod(const TerrainParams& params);
  * @param flowing      The chunk's rivers.
  * @param cave_still   The water standing under its roofs, when it has any; null for none.
  * @param cave_flowing The flowing water under them; null for none.
+ * @param still_lava   The divergent-fluid surface over the ground, when split out; null for none.
+ * @param cave_still_lava The divergent-fluid surface under a roof; null for none.
  * @return 0 when the chunk has no water at all, and otherwise a hash of every surface given.
  */
 std::uint64_t chunk_water_hash(const ChunkWaterData& still, const ChunkWaterData& flowing,
                                const ChunkWaterData* cave_still = nullptr,
-                               const ChunkWaterData* cave_flowing = nullptr);
+                               const ChunkWaterData* cave_flowing = nullptr,
+                               const ChunkWaterData* still_lava = nullptr,
+                               const ChunkWaterData* cave_still_lava = nullptr);
 
 /**
  * @struct ChunkBuildJob
@@ -470,6 +489,15 @@ struct ChunkBuildJob {
     ChunkWaterData         water_still;   /**< Output: the sea and lakes over this chunk. */
     ChunkWaterData         water_flowing; /**< Output: the rivers over this chunk. */
     /**
+     * @brief Output: the still surface of a column-recorded divergent fluid over this chunk.
+     *
+     * Its own surface rather than more quads in `water_still`, because a `WaterBody` is one
+     * sheet of one fluid: merged, one divergent column repainted the chunk's every basin, and
+     * the boundary between the two fluids landed on the chunk's edge instead of the flooded
+     * tiles' own outline. Empty on every chunk whose columns all carry the world's own fluid.
+     */
+    ChunkWaterData         water_still_lava;
+    /**
      * @brief Output: the water standing in the deepest flooded band under this chunk's roofs.
      *
      * A sump, in a cave. Its own surfaces rather than more quads in the two above, because a
@@ -478,6 +506,8 @@ struct ChunkBuildJob {
      */
     ChunkWaterData         cave_water_still;
     ChunkWaterData         cave_water_flowing; /**< Output: flowing water under a roof. */
+    /** @brief Output: the divergent-fluid surface under a roof, split as `water_still_lava` is. */
+    ChunkWaterData         cave_water_still_lava;
 
     /** @brief The job body: mesh, water, collider, GPU buffers. Touches nothing but this
      *         object, the borrowed const library and (through VMA) the device. */

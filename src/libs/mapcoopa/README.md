@@ -3,7 +3,7 @@
 **A seeded, header-only C++20 generator for whole fantasy worlds.**
 
 mapcoopa turns a seed and a `MapConfig` into a `MapGraph`: Voronoi cells with elevation,
-climate and one of 37 biomes, rivers that run downhill to the sea, a graded road network,
+climate and one of 40 biomes, rivers that run downhill to the sea, a graded road network,
 nations and provinces, named settlements with streets and buildings, landmarks, and
 multi-level cave systems. It produces data, not pixels. The graph saves to YAML so a game
 can load a world it did not generate, and a software renderer draws nine PNG layers for
@@ -55,7 +55,7 @@ All images are cropped from the `map_out_*.png` renders at the repository root, 
   the sphere with no edges, latitude climate from the poles, continents and seas as anywhere
   else. See [Sphere maps](#sphere-maps). `plane` (the default) is the flat map.
 - **Climate and biomes.** Temperature from latitude, altitude, noise and a global offset,
-  with independent polar caps. Moisture from water and coast distance. 37 biomes from a
+  with independent polar caps. Moisture from water and coast distance. 40 biomes from a
   three-axis Whittaker table.
 
 ### Water
@@ -194,11 +194,11 @@ flow.
 ## How it works
 
 `MapGenerator` lays a jittered point grid, triangulates it with delaunator, and reads the
-Voronoi dual off the triangulation. Fourteen passes then annotate the graph in a fixed
+Voronoi dual off the triangulation. Fifteen passes then annotate the graph in a fixed
 order, each switchable with an `enable_*` key:
 
-water, coast, elevation, temperature, rivers, valleys, moisture, biomes, roads, regions,
-towns, landmarks, caves, noisy edges.
+water, coast, elevation, volcanoes, temperature, rivers, valleys, moisture, biomes, roads,
+regions, towns, landmarks, caves, noisy edges.
 
 Each pass is one header in [`coopa/maps/passes/`](coopa/maps/passes/). Their inputs,
 outputs and details are in [`coopa/maps/passes/README.md`](coopa/maps/passes/README.md).
@@ -233,7 +233,7 @@ ctest --test-dir build -R mapcoopa_rivers --output-on-failure   # one suite
 
 The tests live in [`tests/`](tests), one `<suite>_test.cpp` per system -- determinism,
 the graph, climate and biomes, water, terrain, rivers and their surfaces, roads,
-settlements and buildings, regions, landmarks, caves, shapes, the layer renderers,
+settlements and buildings, regions, landmarks, caves, volcanoes, shapes, the layer renderers,
 export, the async task API, the YAML map document, configuration files, the world
 scale, and the README legend. Each file is one ctest entry (`mapcoopa_<suite>`), built
 into the single `mapcoopa_tests` binary on libcoopa's test framework
@@ -351,6 +351,9 @@ on-disk identity, accepted back by `biome_from_name()`. These rows and the swatc
 | ![](assets/svg/basalt_plain.svg) | Basalt plain | `basalt_plain` | `#4C4E56` | 76, 78, 86 |
 | ![](assets/svg/lava_field.svg) | Lava field | `lava_field` | `#762C1A` | 118, 44, 26 |
 | ![](assets/svg/sulfur_flat.svg) | Sulfur flat | `sulfur_flat` | `#D4BA5E` | 212, 186, 94 |
+| ![](assets/svg/tholin_dune.svg) | Tholin dune | `tholin_dune` | `#966036` | 150, 96, 54 |
+| ![](assets/svg/ice_bedrock.svg) | Ice bedrock | `ice_bedrock` | `#CEDCE6` | 206, 220, 230 |
+| ![](assets/svg/nitrogen_frost.svg) | Nitrogen frost | `nitrogen_frost` | `#E2EEF8` | 226, 238, 248 |
 
 `ocean` and `lake` share a colour on purpose: they look like the same water, and a lake is
 told apart by its shape. `ice` is a pale version of the same blue, so a river visibly ends

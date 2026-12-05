@@ -63,10 +63,9 @@ namespace world {
  * @struct TileCell
  * @brief Everything stored about one tile: 24 bytes.
  *
- * `steps` is always the ground -- under water, the bed. Water is a surface over it: never a
- * depth in whole steps (as `TileRecord::water_depth` was), but an absolute metres level, exact
- * in both a terraced and a smooth field. The climate fields are mapcoopa's own values,
- * quantised, exactly as `TileRecord`'s were.
+ * `steps` is always the ground -- under water, the bed. Water is a surface over it: not a
+ * depth in whole steps but an absolute metres level (`water_level`), exact in both a terraced
+ * and a smooth field. The climate fields are mapcoopa's own values, quantised.
  */
 struct TileCell {
     std::int16_t  steps = 0;          /**< @brief Ground height in whole steps (the bed, under water). */
@@ -102,16 +101,17 @@ struct TileCell {
     /**
      * @brief How far above `steps` the ground really sits, in 1/256 of a step, 0..255.
      *
-     * The record's last spare byte, so a column's height stopped being bound to a whole step
-     * without the format growing or changing version: a `.terra` written before this reads 0
-     * here, which means "exactly on the terrace" -- the behaviour it already had.
+     * The record's last spare byte, which is what frees a column's height from a whole step
+     * without the format growing or changing version. 0 means "exactly on the terrace", so a
+     * committed `.terra` that carries no sub-step offset reads as terraced -- a reader must
+     * accept 0 as valid rather than as missing data.
      *
      * Only the GROUND carries one. `roof_steps` / `roof_top` stay on whole steps; there is no
      * second spare byte, and a roof's underside is not a surface anything walks.
      */
     std::uint8_t  ground_sub = 0;
 
-    /// Flag bits (water's kind moved to `water_kind`; `Water`/`Ocean`/`Flowing` are gone with it).
+    /// Flag bits. A column's water is NOT among them -- its kind is the `water_kind` field.
     enum Flag : std::uint8_t {
         Coast = 1u << 0, /**< @brief Land next to the ocean. */
         River = 1u << 1, /**< @brief A river channel cuts this tile. */

@@ -25,7 +25,7 @@ namespace world {
 /**
  * @brief Surface layers a terrain may address.
  *
- * Sixteen because a tile stores its surface in a 4-bit nibble (TileRecord::kinds), which is also
+ * Sixteen because a tile stores its surface in a 4-bit nibble (TileCell::kinds), which is also
  * the size of the palette atlas. The built-in tile layers occupy the first `k_tile_kind_count`.
  */
 inline constexpr int k_terrain_layer_count = 16;

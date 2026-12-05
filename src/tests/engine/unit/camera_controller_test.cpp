@@ -173,7 +173,7 @@ COOPA_TEST(proportional_zoom_is_inert_unless_a_scene_asks_for_it) {
     cc->scroll_input = -1.0f;
     scene->update(1.0f / 60.0f);
     expect(std::abs(cc->distance - 12.0f) < 1e-4f,
-           "zoom_proportional at 0: the fixed zoom_speed step, exactly as before");
+           "zoom_proportional at 0: one notch is a flat zoom_speed units");
 }
 
 /**
@@ -246,6 +246,88 @@ COOPA_TEST(zoom_coupled_tangent_swings_the_view_to_the_horizon) {
     scene->update(1.0f / 60.0f);
     expect(std::abs(dot_forward_up()) < 1e-2f,
            "zoomed in: the view is perpendicular to the camera's up, i.e. along the surface tangent");
+}
+
+/**
+ * @brief `zoom_curve_*_distance` measures the look tilt over a BAND rather than the whole zoom
+ *        range, which is the only way the curve means anything on a rig whose range spans
+ *        orders of magnitude.
+ *
+ * The range here is the shape a zoom spanning orders of magnitude has: 400 units at the near
+ * end, 800,000 at the far one. Over that range the linear curve is still at 0.999 of its
+ * zoomed-in end 1,000 units out -- already past anything the near end was tuned for -- so the
+ * band is narrowed to the distances that matter, and the tilt has to be gone by the far end of
+ * that band and full at its near end.
+ */
+COOPA_TEST(zoom_curve_band_measures_the_tilt_over_a_band_not_the_whole_range) {
+    CameraController* cc = nullptr;
+    auto scene = make_orbit_scene(&cc, glm::vec3(0.0f, -50.0f, 0.0f));
+    cc->min_distance = 400.0f;
+    cc->max_distance = 800000.0f;
+    cc->movement_smoothing = 0.0f;
+    cc->tangent_at_min_distance = 1.0f;
+    cc->tangent_at_max_distance = 0.0f;
+    cc->zoom_curve_near_distance = 400.0f;
+    cc->zoom_curve_far_distance = 1600.0f;
+    scene->start();
+
+    auto* t = cc->owner->get_component<TransformComponent>();
+    auto dot_forward_up = [&]() {
+        const glm::mat4 world = t->get_world_matrix();
+        const glm::vec3 up = glm::normalize(glm::vec3(world[3]));
+        return glm::dot(-glm::normalize(glm::vec3(world[2])), up);
+    };
+
+    // At and beyond the band's far end: the view points at the target, all the way out to the
+    // far end of a range two thousand times wider than the band.
+    for (const float d : {1600.0f, 20000.0f, 800000.0f}) {
+        cc->distance = d;
+        scene->update(1.0f / 60.0f);
+        expect(std::abs(dot_forward_up() + 1.0f) < 1e-2f,
+               "beyond the band: the view still points at the target, whatever the zoom range");
+    }
+
+    // Inside it, the tilt comes in with the zoom and reaches the tangent at the near end.
+    cc->distance = 1000.0f;
+    scene->update(1.0f / 60.0f);
+    const float halfway = dot_forward_up();
+    expect(halfway > -0.9f && halfway < -0.6f,
+           "mid-band: the view is tilted part-way off the target, not at either end");
+
+    cc->distance = 400.0f;
+    scene->update(1.0f / 60.0f);
+    expect(std::abs(dot_forward_up()) < 1e-2f,
+           "the band's near end: the view is along the surface tangent");
+}
+
+/**
+ * @brief A band authored COLLAPSED holds the curves at their max-distance end, so a system that
+ *        derives the band per target can switch the coupling off for a target that has no band
+ *        without overwriting the amounts the scene authored.
+ */
+COOPA_TEST(a_collapsed_zoom_curve_band_pins_the_tilt_to_its_max_end) {
+    CameraController* cc = nullptr;
+    auto scene = make_orbit_scene(&cc, glm::vec3(0.0f, -50.0f, 0.0f));
+    cc->min_distance = 10.0f;
+    cc->max_distance = 100.0f;
+    cc->movement_smoothing = 0.0f;
+    cc->tangent_at_min_distance = 1.0f;
+    cc->tangent_at_max_distance = 0.0f;
+    // What a per-target fit writes when the target gives it no band to work with: a near end
+    // taken from the zoom floor and a far end that came out zero.
+    cc->zoom_curve_near_distance = 10.0f;
+    cc->zoom_curve_far_distance = 0.0f;
+    scene->start();
+
+    auto* t = cc->owner->get_component<TransformComponent>();
+    for (const float scroll : {-1000.0f, 1000.0f}) {
+        cc->scroll_input = scroll;
+        scene->update(1.0f / 60.0f);
+        const glm::mat4 world = t->get_world_matrix();
+        const glm::vec3 up = glm::normalize(glm::vec3(world[3]));
+        expect(std::abs(glm::dot(-glm::normalize(glm::vec3(world[2])), up) + 1.0f) < 1e-2f,
+               "collapsed band: the view points at the target at every zoom, tangent amounts and all");
+    }
 }
 
 /**
@@ -381,8 +463,8 @@ COOPA_TEST(start_seeds_from_the_transform_without_a_teleport) {
 
 COOPA_TEST(movement_smoothing_zero_is_instant_and_max_drags_then_converges) {
     {
-        // Default movement_smoothing (0) must reproduce the pre-drag behavior exactly:
-        // a mouse input is fully applied to the actual camera pose the same frame.
+        // Default movement_smoothing (0) applies a mouse input to the actual camera pose in
+        // full, in the same frame -- no drag at all.
         CameraController* cc = nullptr;
         auto scene = make_orbit_scene(&cc, glm::vec3(0.0f, -5.0f, 0.0f)); // yaw=0, pitch=0, distance=5
         scene->start();

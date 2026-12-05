@@ -261,8 +261,8 @@ COOPA_TEST(menu_list_reports_the_pressed_row_and_ignores_disabled_ones) {
 COOPA_TEST(message_log_handles_a_long_history_and_a_box_too_short_for_a_line) {
     // Font-free, so glyph output cannot be counted here -- what this pins down is that the
     // bounds arithmetic holds at both extremes: a history far longer than the box, and a box
-    // with no room for even one row. Both used to be where an off-by-one would index past the
-    // end of `lines`.
+    // with no room for even one row. Both are where an off-by-one would index past the end of
+    // `lines`.
     std::vector<std::string> many;
     for (int i = 0; i < 1000; ++i) many.push_back("line " + std::to_string(i));
 
@@ -490,10 +490,10 @@ COOPA_TEST(world_immediate_canvas_hosts_an_imm_pass_and_hit_tests_through_the_ra
  * @brief Destroying the object a screen lives on takes the canvas with it, and anything still
  *        holding the screen's callback stops rather than calling into freed memory.
  *
- * A screen-space canvas used to be a ROOT object, so destroying the owner left it behind with
- * an `on_draw` that captured a raw `this` -- a pure-virtual call on the next emit, plus one
- * orphan canvas per scene load. The canvas is now a child of the owner, and both the callback
- * and the queued build read through a liveness token the destructor clears.
+ * A screen-space canvas is a CHILD of its owner, and both the callback and the queued build
+ * read through a liveness token the destructor clears. A canvas parented at the ROOT instead
+ * outlives a destroyed owner, carrying an `on_draw` that captured a raw `this` -- a
+ * pure-virtual call on the next emit, plus one orphan canvas per scene load.
  */
 // =====================================================================================
 // Keyboard focus

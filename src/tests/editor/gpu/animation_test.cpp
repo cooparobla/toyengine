@@ -436,10 +436,9 @@ COOPA_TEST(shared_clips_are_reported_and_a_variant_inherits_its_base_states) {
            "...and drops only this rig's state for it");
 }
 
-// A former test here (bone_length_is_stored_or_guessed_from_the_hierarchy) covered Transform's
-// `bone_length` field and EditorApp::bone_length_for()/effective_bone_length_(). Both are gone:
-// a rig's bones are toy::rig::Rig bones now, not SceneObjects with a guessed or stored
-// length, so there is nothing left on Transform for this to exercise.
+// Nothing here covers a `bone_length` on Transform, or an EditorApp bone-length lookup: a
+// rig's bones are toy::rig::Rig bones, not SceneObjects with a guessed or stored length, so
+// Transform carries no bone length for a test to exercise.
 
 /**
  * @brief Pose mode: the thing that did not work before. Move a joint on a frame that already

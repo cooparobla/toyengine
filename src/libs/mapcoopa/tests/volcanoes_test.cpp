@@ -758,3 +758,151 @@ COOPA_TEST(the_open_water_stands_over_the_vents_that_opened_it) {
     maps_logger().info("every one of " + std::to_string(checked)
                        + " open cells stands over a live vent");
 }
+
+// --- The azimuthal terms: breach, asymmetry, concavity ---------------------------------------
+
+COOPA_TEST(a_breached_rim_is_lower_where_the_record_points) {
+    MapConfig config = shape_config(VolcanoKind::Caldera);
+    config.natural.volcano_caldera = 1.0;   // every summit fully collapsed, so every wall breaks
+    MapGenerator generator(config, maps_logger());
+    generator.generate();
+    const MapGraph& graph = generator.graph();
+    ASSERT_TRUE(!graph.volcanoes.empty());
+
+    const Probe probe(graph, config);
+    const MapVolcano& vent = tallest(graph);
+    // The record names the gap: the bearing is hashed with the site and written by the pass,
+    // so a consumer can stand something in it without re-deriving the hash.
+    ASSERT_TRUE(vent.breach >= 0.0);
+
+    const double crater = volcano_shape(VolcanoKind::Caldera).crater;
+    const double floor = probe.at(vent.point);
+    const double at_breach = probe.at(graph.step_from(vent.point, vent.breach,
+                                                      vent.radius * crater));
+    const double opposite = probe.at(graph.step_from(vent.point, vent.breach + k_pi,
+                                                     vent.radius * crater));
+    maps_logger().info("breach: wall " + std::to_string(at_breach) + " in the gap against "
+                       + std::to_string(opposite) + " opposite, floor " + std::to_string(floor));
+    // The wall in the gap is a real notch, not a wobble: most of the rim's rise over the floor
+    // is gone there, and the far wall still stands.
+    ASSERT_TRUE(opposite > floor);
+    ASSERT_TRUE(at_breach - floor < 0.7 * (opposite - floor));
+}
+
+COOPA_TEST(a_cone_need_not_be_a_surface_of_revolution) {
+    // A shield's asymmetry is the purest to measure: no breach and next to no rim, so any
+    // azimuthal variation at mid-flank is the pinch and nothing else. Measured on the FIELD
+    // rather than the baked surface, so landform noise cannot pay for the assertion.
+    MapConfig config = shape_config(VolcanoKind::Shield);
+    MapGenerator generator(config, maps_logger());
+    generator.generate();
+    const MapGraph& graph = generator.graph();
+    ASSERT_TRUE(!graph.volcanoes.empty());
+
+    const NaturalTerrain natural(config, std::vector<std::uint8_t>{});
+    const MapVolcano& vent = tallest(graph);
+    double most = -1e9, least = 1e9;
+    for (int i = 0; i < 24; ++i) {
+        const double bearing = 2.0 * k_pi * static_cast<double>(i) / 24.0;
+        const double h = graph.volcano_field_(
+            graph.step_from(vent.point, bearing, vent.radius * 0.6), natural);
+        most = std::max(most, h);
+        least = std::min(least, h);
+    }
+    maps_logger().info("shield mid-flank: " + std::to_string(least) + " on the short side, "
+                       + std::to_string(most) + " on the long");
+    ASSERT_TRUE(most > 0.0);
+    // The pinch is a real shaping, not float noise -- and raise-only holds regardless, which
+    // the ceiling-clip case asserts for the whole field.
+    ASSERT_TRUE(most - least > 0.02 * most);
+}
+
+COOPA_TEST(a_composite_cones_flank_is_concave) {
+    // The chord test: on a concave flank the midpoint hangs below the straight line between
+    // two points either side of it. Sampled on the field along one fixed bearing, outside the
+    // summit crater so the collapse term cannot interfere.
+    MapConfig config = shape_config(VolcanoKind::Stratovolcano);
+    MapGenerator generator(config, maps_logger());
+    generator.generate();
+    const MapGraph& graph = generator.graph();
+    ASSERT_TRUE(!graph.volcanoes.empty());
+
+    const NaturalTerrain natural(config, std::vector<std::uint8_t>{});
+    const MapVolcano& vent = tallest(graph);
+    const double bearing = vent.breach >= 0.0 ? vent.breach + k_pi : 0.0;   // the intact flank
+    const auto at = [&](double fraction) {
+        return graph.volcano_field_(
+            graph.step_from(vent.point, bearing, vent.radius * fraction), natural);
+    };
+    const double near_summit = at(0.2);
+    const double mid = at(0.5);
+    const double base = at(0.8);
+    maps_logger().info("strato flank: " + std::to_string(near_summit) + " / "
+                       + std::to_string(mid) + " / " + std::to_string(base));
+    ASSERT_TRUE(near_summit > mid && mid > base);
+    ASSERT_TRUE(mid < 0.5 * (near_summit + base));
+}
+
+// --- Lava-flow tongues -----------------------------------------------------------------------
+
+COOPA_TEST(flow_tongues_are_ribbons_and_follow_the_vents_pulse) {
+    // A shield sheds four tongues. The surface query must read as RIBBONS -- strong on a
+    // tongue, near nothing between two -- and carry the vent's own pulse, over geometry that
+    // does not depend on it: the live and dead worlds share every coverage value exactly.
+    const MapConfig live_config = [&] {
+        MapConfig c = shape_config(VolcanoKind::Shield);
+        c.natural.volcano_active = 1.0;
+        return c;
+    }();
+    MapConfig dead_config = live_config;
+    dead_config.natural.volcano_active = 0.0;
+
+    MapGenerator live_gen(live_config, maps_logger());
+    live_gen.generate();
+    const MapGraph& graph = live_gen.graph();
+    ASSERT_TRUE(!graph.volcanoes.empty());
+
+    const NaturalTerrain live_natural(live_config, std::vector<std::uint8_t>{});
+    const NaturalTerrain dead_natural(dead_config, std::vector<std::uint8_t>{});
+    const MapVolcano& vent = tallest(graph);
+
+    double most = 0.0, least = 1.0;
+    for (int i = 0; i < 48; ++i) {
+        const double bearing = 2.0 * k_pi * static_cast<double>(i) / 48.0;
+        const MapPoint p = graph.step_from(vent.point, bearing, vent.radius * 0.55);
+        const MapGraph::VolcanoSurface on = graph.volcano_surface_(p, live_natural);
+        const MapGraph::VolcanoSurface off = graph.volcano_surface_(p, dead_natural);
+        // The GEOMETRY is activity-free: same coverage dead or alive, only the pulse differs.
+        ASSERT_TRUE(std::abs(on.coverage - off.coverage) < 1e-12);
+        if (on.coverage > 0.0) {
+            ASSERT_TRUE(on.live);
+            ASSERT_TRUE(!off.live);
+        }
+        most = std::max(most, on.coverage);
+        least = std::min(least, on.coverage);
+    }
+    maps_logger().info("tongues at mid-flank: coverage " + std::to_string(least) + " between, "
+                       + std::to_string(most) + " on one");
+    ASSERT_TRUE(most > 0.5);     // a tongue a consumer would surface
+    ASSERT_TRUE(least < 0.05);   // and open flank between tongues -- ribbons, not a skirt
+}
+
+COOPA_TEST(a_tongue_dies_inside_its_vents_base) {
+    MapConfig config = shape_config(VolcanoKind::Shield);
+    MapGenerator generator(config, maps_logger());
+    generator.generate();
+    const MapGraph& graph = generator.graph();
+    ASSERT_TRUE(!graph.volcanoes.empty());
+
+    const NaturalTerrain natural(config, std::vector<std::uint8_t>{});
+    const MapVolcano& vent = tallest(graph);
+    // At and past the base nothing of the bundle survives -- the cell-confinement contract:
+    // whatever a vent builds, ground or surface, stays inside its own radius.
+    for (int i = 0; i < 24; ++i) {
+        const double bearing = 2.0 * k_pi * static_cast<double>(i) / 24.0;
+        const MapPoint p = graph.step_from(vent.point, bearing, vent.radius * 1.02);
+        ASSERT_TRUE(graph.volcano_surface_(p, natural).coverage == 0.0);
+    }
+    // And inside the crater there is no tongue either: a flow starts at the rim, not the pool.
+    ASSERT_TRUE(graph.volcano_surface_(vent.point, natural).coverage == 0.0);
+}

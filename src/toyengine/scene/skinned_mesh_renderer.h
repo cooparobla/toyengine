@@ -28,8 +28,8 @@
  *    to the rig bone named "Forearm".
  * Inverse bind matrices come from the file when it has them; otherwise from
  * `Rig::inverse_bind()`, derived from the rig asset's own rest pose -- so a mesh painted in
- * the editor needs no export step at all, and binding no longer depends on scene-load order
- * (there is nothing left to snapshot: the rig's rest pose is asset data, not a transform
+ * the editor needs no export step at all, and binding does not depend on scene-load order
+ * (there is nothing to snapshot: the rig's rest pose is asset data, not a transform
  * captured the moment start() happened to run).
  *
  * `preserve_volume` picks how the bones are blended, Blender's option of the same name. Off

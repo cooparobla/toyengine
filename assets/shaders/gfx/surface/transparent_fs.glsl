@@ -150,6 +150,18 @@ layout(location = 0) out vec4 out_color;
 /// A pass composited after this one -- the volumetric cloud layer -- needs it because
 /// transparents are depth-TESTED but never depth-written, so the depth buffer still describes
 /// the opaque geometry behind the water rather than the water.
+///
+/// A derived shader defines `GFX_SURFACE_NO_COVERAGE` to publish nothing here, and the shaders
+/// that must are the ones whose hull carries a participating MEDIUM rather than a surface: the
+/// fragment is where a march through a volume BEGINS, not a place light reflects off, so its
+/// distance is not an order anything should keep behind. One that also moves its own vertices
+/// toward the camera -- a shell collapsed onto the near plane so a camera inside it still sees
+/// it -- publishes a distance that is not even its own geometry's, and because this attachment
+/// is Max-blended that fragment then wins every pixel it covers and hides the real surfaces
+/// under it.
+///
+/// A fragment whose own alpha rounds to nothing publishes nothing either, for the same reason:
+/// it drew nothing, so there is nothing at that distance to order against.
 layout(location = 1) out float out_coverage;
 
 /// What a fragment-shading hook may edit before lighting/SSR/refraction consume it: the
@@ -284,7 +296,19 @@ void main() {
     out_color = gfx_refraction_apply(shaded, frag_world_pos, N, V, mat.roughness, F0,
                                      camera.view, camera.proj, inverse(camera.proj), rmat, rp,
                                      forward_globals.ssr_mip.x);
-    out_coverage = 1.0 / max(length(frag_world_pos - camera.camera_pos), 1e-4);
+#ifdef GFX_SURFACE_NO_COVERAGE
+    // Written rather than skipped: a declared output left unwritten is undefined, and 0 is this
+    // attachment's own clear value -- "nothing here" -- which is exactly what a medium means.
+    out_coverage = 0.0;
+#else
+    // Gated on what this fragment actually put on the screen: a surface that contributed nothing
+    // is not one anything has to stay behind. The gate sits at a single 8-bit step and no
+    // higher, deliberately -- water with a bed behind it has an alpha well under 1 by
+    // definition, and that is the surface this attachment exists for.
+    out_coverage = mat.alpha > (1.0 / 255.0)
+                       ? 1.0 / max(length(frag_world_pos - camera.camera_pos), 1e-4)
+                       : 0.0;
+#endif
 }
 
 #endif // GFX_SURFACE_TRANSPARENT_FS_GLSL

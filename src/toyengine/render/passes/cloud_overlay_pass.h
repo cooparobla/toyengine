@@ -53,7 +53,11 @@ public:
     /// cloud_composite.frag's push constants.
     struct alignas(16) CompositePush {
         glm::vec4 camera{0.0f};   ///< xyz camera position, w cloud scale
-        glm::vec4 region{1.0f, 0.0f, 0.0f, 0.0f};   ///< x the fraction of the cloud target the march filled, y 1 when the coverage mask is this frame's
+        /// x the fraction of the cloud target the march filled, y 1 when the coverage mask is
+        /// this frame's, z the layer's own depth in world units (the upsample's tolerance is
+        /// capped by it, so a thin layer seen from far away is not swallowed by a tolerance
+        /// proportional to the view distance), w unused.
+        glm::vec4 region{1.0f, 0.0f, 0.0f, 0.0f};
     };
 
     /// The periods (in puff sizes) of the flat field's reads -- flat_cloud_field.glsl's FLAT_*_PERIOD.

@@ -11,9 +11,11 @@
 // pixel's surface is dropped -- so the layer never bleeds onto a tower that rises into it from
 // the blocks around its silhouette, which were marched to the ground behind.
 //
-// Sky pixels are left alone ONLY when nothing transparent covers them: a water surface drawn
-// over open sky is still a surface the clouds belong in front of, and the water was drawn after
-// the lighting pass put the clouds on that sky. See the surface/coverage block in main().
+// A transparent surface counts wherever it is, not only over sky. Water drawn over open sky is
+// a surface the clouds belong in front of (the lighting pass had already put them on that sky,
+// and the water then drew over them); water drawn over a sea BED is the same surface, and the
+// bed behind it is no use for ordering against. So the two candidates are combined rather than
+// chosen between. See the surface/coverage block in main().
 
 #include "sky_cloud_common.glsl"
 
@@ -33,20 +35,27 @@ layout(push_constant) uniform CompositeParams {
 
 void main() {
     vec3 N = texture(g_normal, in_uv).rgb;
-    // The surface this pixel's clouds have to stay behind. Normally the opaque geometry. Where
-    // there is none, a TRANSPARENT surface covering the pixel instead (TransparentPass's
-    // coverage attachment: reciprocal camera distance, 0 = nothing there) -- a planet's sea at
-    // the limb is exactly that, a water surface over open sky, and because the lighting pass
-    // had already composited the clouds onto that sky the water then drew straight over them.
-    // With neither, this is bare sky and the lighting pass has already done the whole job.
-    float surface;
-    if (dot(N, N) >= 0.001) {
-        surface = distance(texture(g_position, in_uv).xyz, pc.camera.xyz);
-    } else {
-        float coverage = pc.region.y > 0.5 ? texture(u_coverage, in_uv).r : 0.0;
-        if (coverage <= 0.0) discard;
-        surface = 1.0 / coverage;
-    }
+    // The surface this pixel's clouds have to stay behind: the NEAREST of the opaque geometry and
+    // any transparent surface drawn over it (TransparentPass's coverage attachment: reciprocal
+    // camera distance, 0 = nothing there). With neither, this is bare sky and the lighting pass
+    // has already done the whole job.
+    //
+    // The nearest rather than one or the other, and water with a bed behind it is why: the
+    // opaque distance there is the BED's, which is further away than the water, so every cloud
+    // sample lying between the two passed the test below and was blended over a surface that had
+    // already been drawn -- clouds inside the sea.
+    //
+    // The two can never disagree about which is in front. Transparents are depth-TESTED and
+    // never depth-written, so a fragment that reached the coverage attachment at all was already
+    // nearer than the opaque geometry at that pixel; the min can only pull `surface` nearer,
+    // never push it away.
+    const float k_no_surface = 1e30;
+    float surface = dot(N, N) >= 0.001
+                        ? distance(texture(g_position, in_uv).xyz, pc.camera.xyz)
+                        : k_no_surface;
+    float coverage = pc.region.y > 0.5 ? texture(u_coverage, in_uv).r : 0.0;
+    if (coverage > 0.0) surface = min(surface, 1.0 / coverage);
+    if (surface >= k_no_surface) discard;
 
     ivec2 tsize = textureSize(u_clouds, 0);
     ivec2 size = clamp(ivec2(floor(vec2(tsize) * pc.region.x + 0.5)), ivec2(1), tsize);
@@ -62,7 +71,16 @@ void main() {
             if (s.a < 0.0) continue;
             float trans = cloud_trans(s.a);
             // Clouds behind the surface: not this pixel's (a clear texel holds no depth to test).
-            if (trans < 0.999 && cloud_depth(s.a) * pc.camera.w > surface * 1.02 + 0.25) continue;
+            //
+            // The tolerance absorbs the depth difference across one half-resolution tap. The
+            // relative term alone is 2% of the VIEW distance, which at a kilometre out is twenty
+            // metres -- deeper than a lake, so a surface with water in front of it stopped
+            // clipping anything. Capping it by the layer's own depth keeps the far-away case
+            // honest while leaving the near case exactly as it was: where the layer is thick
+            // next to how far away the surface is, which is every flat scene, the 2% still wins
+            // and this reads bit for bit the same.
+            float slack = min(surface * 0.02, max(pc.region.z * 0.5, 1.0)) + 0.25;
+            if (trans < 0.999 && cloud_depth(s.a) * pc.camera.w > surface + slack) continue;
             float w = (x == 1 ? f.x : 1.0 - f.x) * (y == 1 ? f.y : 1.0 - f.y) + 1e-4;
             sum += vec4(s.rgb, trans) * w;
             wsum += w;

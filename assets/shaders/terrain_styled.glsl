@@ -73,7 +73,7 @@ layout(location = 6) flat in float frag_blend_code;
 // carries through its own `flat` varying (see that file -- a perspective-corrected varying
 // drifted far enough on a distant grazing triangle to round to a different kind). With the code
 // arriving exactly, a nibble can only be a kind the bake wrote.
-const int k_kind_count = 15;
+const int k_kind_count = 16;
 
 // x = broad blotches, y = mid grain, z = fine grain, w = specks (amplitudes, as albedo fractions)
 const vec4 k_detail[k_kind_count] = vec4[](
@@ -91,7 +91,8 @@ const vec4 k_detail[k_kind_count] = vec4[](
     vec4(0.03, 0.03, 0.04, 0.03),  // salt
     vec4(0.05, 0.05, 0.04, 0.04),  // road
     vec4(0.09, 0.07, 0.05, 0.03),  // lava: broad plates, and the fissures between them
-    vec4(0.07, 0.08, 0.05, 0.05)); // basalt
+    vec4(0.07, 0.08, 0.05, 0.05),  // basalt
+    vec4(0.06, 0.07, 0.06, 0.08)); // tholin: dune grain, coarser than sand
 
 // x = strata (horizontal banding on walls), y = bump strength, z = warm/cool hue drift,
 // w = speck polarity (+1 lighter specks, -1 darker)
@@ -110,7 +111,8 @@ const vec4 k_extra[k_kind_count] = vec4[](
     vec4(0.00, 0.10, 0.0,  1.0),   // salt
     vec4(0.02, 0.25, 0.2,  1.0),   // road
     vec4(0.00, 0.35, 0.0, -1.0),   // lava: dark pits, no strata -- a flow has no bedding
-    vec4(0.05, 0.45, 0.0, -1.0));  // basalt
+    vec4(0.05, 0.45, 0.0, -1.0),   // basalt
+    vec4(0.00, 0.25, 0.6,  1.0));  // tholin: no strata, warm drift, pale specks
 
 // How readily a surface holds standing water, 0..1 -- what rain pools on and what it drains
 // through. Sand and ash take it away; stone, clay and trodden ground keep it.
@@ -129,7 +131,8 @@ const float k_holds_water[k_kind_count] = float[](
     0.30,  // salt
     1.00,  // road -- trodden ground keeps it
     0.00,  // lava -- rain does not pool on it
-    0.60); // basalt
+    0.60,  // basalt
+    0.10); // tholin -- a dune field drains, as sand does
 
 // Octave frequencies, cycles per world unit (one tile is one unit in the stock scenes).
 const float k_freq_broad = 0.22;

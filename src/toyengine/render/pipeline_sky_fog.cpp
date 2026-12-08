@@ -266,7 +266,8 @@ void ToyRenderPipeline::record_cloud_overlay_(coopa::gfx::command::CommandBuffer
     } else {
         passes::CloudOverlayPass::CompositePush p;
         p.camera = glm::vec4(ctx.cam_pos, std::max(cs.scale, 1e-4f));
-        p.region = glm::vec4(cloud_quality_steps_().cloud_scale, coverage_valid ? 1.0f : 0.0f, 0.0f, 0.0f);
+        p.region = glm::vec4(cloud_quality_steps_().cloud_scale, coverage_valid ? 1.0f : 0.0f,
+                             std::max(cs.thickness, 0.0f), 0.0f);
         cloud_overlay_pass_->draw_composite(cmd, p, render_extent_.width, render_extent_.height);
     }
     transparent_pass_->end(cmd);

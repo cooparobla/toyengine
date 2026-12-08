@@ -406,10 +406,10 @@ void mesh_chunk_welded(const ColumnPad& pad, const TileMeshLibrary& library,
             const Group g = group_of(col);
 
             // A ROOFED column keeps the flat top the terraced walk gives it, even under Smooth.
-            // Its floor is a cave floor: welding tilts it, and a tilted floor no longer covers
-            // its own tile squarely -- `planet_cave_mesh` fails it as a gap to fall through, and
-            // the wall beside it ends up facing into rock. Smoothing is for the open ground; a
-            // chamber is geometry the span model owns.
+            // Its top is the floor of the space under the roof, and welding tilts it: a tilted
+            // floor no longer covers its own tile squarely, which leaves a gap to fall through
+            // and a wall beside it facing into solid. Smoothing is for open ground; an enclosed
+            // space is geometry the span model owns.
             const bool weld_top = smooth && !col.roofed;
 
             const float x0 = static_cast<float>(lx) * ts, x1 = x0 + ts;

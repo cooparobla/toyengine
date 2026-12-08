@@ -405,12 +405,18 @@ void mesh_chunk_welded(const ColumnPad& pad, const TileMeshLibrary& library,
             out.max_steps = std::max(out.max_steps, col.steps + (col.sub > 0 ? 1 : 0));
             const Group g = group_of(col);
 
-            // A ROOFED column keeps the flat top the terraced walk gives it, even under Smooth.
-            // Its top is the floor of the space under the roof, and welding tilts it: a tilted
-            // floor no longer covers its own tile squarely, which leaves a gap to fall through
-            // and a wall beside it facing into solid. Smoothing is for open ground; an enclosed
-            // space is geometry the span model owns.
-            const bool weld_top = smooth && !col.roofed;
+            // Both non-flat rules weld a top; they differ in which boundaries their GROUP puts
+            // on one side (see group_of()), not in whether a top may tilt. Testing `smooth` here
+            // instead left Tilt emitting every top FLAT while its walls were still raised to
+            // welded corner heights, and a flat top against a tilted wall is a hole -- which is
+            // what styled_tiles' two tilted-surface ray sweeps catch.
+            //
+            // A ROOFED column is the exception, under either rule: its top is the floor of the
+            // space under the roof, and welding tilts it -- a tilted floor no longer covers its
+            // own tile squarely, which leaves a gap to fall through and a wall beside it facing
+            // into solid. Welding is for open ground; an enclosed space is geometry the span
+            // model owns.
+            const bool weld_top = !col.roofed;
 
             const float x0 = static_cast<float>(lx) * ts, x1 = x0 + ts;
             const float y0 = static_cast<float>(ly) * ts, y1 = y0 + ts;

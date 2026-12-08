@@ -280,8 +280,8 @@ void check_no_holes_from_above(const char* label, const toy::world::TileMeshLibr
     TerrainParams params = make_test_params(16);
     params.soil_depth_steps = 1;   // soil over stone: two atlas kinds down most walls
     params.height_fine = height_fine;
-    params.tile_top_rule = tilt_tops ? world::TerrainParams::TileTopRule::Tilt
-                                     : world::TerrainParams::TileTopRule::Flat;
+    params.tile_top_rule = tilt_tops ? TerrainParams::TileTopRule::Tilt
+                                     : TerrainParams::TileTopRule::Flat;
 
     int misses = 0, backfaces = 0, rays = 0;
     std::string first_failure;
@@ -344,8 +344,8 @@ void check_no_holes_at_grazing_angles(const char* label, const toy::world::TileM
     TerrainParams params = make_test_params(32);
     params.soil_depth_steps = 1;
     params.height_fine = height_fine;
-    params.tile_top_rule = tilt ? world::TerrainParams::TileTopRule::Tilt
-                                : world::TerrainParams::TileTopRule::Flat;
+    params.tile_top_rule = tilt ? TerrainParams::TileTopRule::Tilt
+                                : TerrainParams::TileTopRule::Flat;
 
     const std::uint32_t seeds = std::getenv("STYLED_RAY_STRESS") ? 24u : 3u;
     const int rays_per_seed   = std::getenv("STYLED_RAY_STRESS") ? 6000 : 600;
@@ -482,7 +482,7 @@ COOPA_TEST(tilted_meshing_is_byte_deterministic) {
     TerrainParams params = make_test_params(16);
     params.soil_depth_steps = 1;
     params.height_fine = 64;
-    params.tile_top_rule = world::TerrainParams::TileTopRule::Tilt;
+    params.tile_top_rule = TerrainParams::TileTopRule::Tilt;
     const ColumnPad pad = sub_pad(16, 9, 64);
     ChunkMeshData a, b;
     mesh_chunk_styled(pad, voxel_library(), params, a);

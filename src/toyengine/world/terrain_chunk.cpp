@@ -78,6 +78,132 @@ void sample_chunk_columns(const TerrainField& field, const TerrainParams& params
 namespace {
 
 /**
+ * @brief Appends the three faces of every roofed column's second solid span. @see mesh_chunk_styled()
+ *
+ * Shared by the terraced walk and mesh_chunk_welded(), because a roof is additive either way: the
+ * walk that precedes it draws a roofed column's FLOOR as that column's top, and this stands the
+ * span over it. Neither walk has a span concept of its own, which is why this is a separate pass
+ * over the pad rather than a branch inside one.
+ */
+void append_chunk_roofs(const ColumnPad& pad, const TileMeshLibrary& library,
+                        const TerrainParams& params, int style_override,
+                        std::int32_t native_border, ChunkMeshData& out) {
+    const glm::vec3 scale = params.cell_scale();
+    const float sub_unit = params.height_step / static_cast<float>(k_sub_steps);
+    auto lift_of = [&](const TileColumn& col) { return static_cast<float>(col.sub) * sub_unit; };
+    auto origin_lifted = [&](const glm::ivec2& c, std::int32_t cell, float lift) {
+        return glm::vec3(static_cast<float>(c.x) * params.tile_size, static_cast<float>(c.y) * params.tile_size,
+                         static_cast<float>(cell) * params.height_step + lift);
+    };
+    auto origin_of = [&](const glm::ivec2& c, std::int32_t cell) {
+        return origin_lifted(c, cell, lift_of(pad.at(c)));
+    };
+    auto style_at = [&](const glm::ivec2& tile, TileKind kind) -> std::uint8_t {
+        if (style_override < 0) return library.style_of(kind);
+        if (native_border > 0 &&
+            (tile.x < native_border || tile.y < native_border ||
+             tile.x >= params.chunk_size - native_border || tile.y >= params.chunk_size - native_border)) {
+            return library.style_of(kind);
+        }
+        return static_cast<std::uint8_t>(style_override);
+    };
+
+    // --- Roofs: the three faces of a second solid span that the walk above does not reach ---
+    //
+    // A roofed column (`TileColumn::roofed`) is solid from 0 to `steps`, open above it, and solid
+    // again from `roof_steps` to `roof_top`. The walk above draws the FLOOR of that open span as
+    // the column's own top, and the rock standing beside the opening already runs its wall down
+    // past the gap to meet that floor -- so the sides of the space come for free. Three faces of
+    // the roof itself are left: its outer top, which is the hillside over the cave; its underside,
+    // which is the ceiling; and its outer sides, which exist only where the ground beside it has
+    // been cut away, and are the lintel over an entrance.
+    //
+    // Additive rather than a second turn of the walk above, because that walk's exposure tests,
+    // its two greedy merges and its end-section classification are all written against one span
+    // per column -- and none of them is needed here: a square set's roof has no lip to round, no
+    // fillet to turn and no corner to classify.
+    //
+    // Square sets only. On a lipped set the cap tier's round-over would appear on a ceiling's
+    // edges pointing the wrong way, and the convex foot would stand in the cave's own air, so
+    // such a world keeps exactly the behaviour it has: a roofed column renders as its floor alone.
+    if (library.sides_are_square()) {
+        for (std::int32_t ly = 0; ly < params.chunk_size; ++ly) {
+            for (std::int32_t lx = 0; lx < params.chunk_size; ++lx) {
+                const glm::ivec2  c   = {lx, ly};
+                const TileColumn& col = pad.at(c);
+                if (!col.roofed) continue;
+                out.max_steps = std::max(out.max_steps, col.roof_top);
+
+                // Every roof this column carries, not only its outermost. A column with one --
+                // which is most of them, and all of them on a world with a single-storey cave --
+                // takes the fields on the column itself and no arena entry; a stacked one walks
+                // its list. Each is drawn the same way, so a second storey costs only its own
+                // three faces.
+                const auto [stack, stack_count] = pad.roofs_of(col);
+                const std::size_t roof_count = stack_count > 0 ? stack_count : 1;
+                for (std::size_t ri = 0; ri < roof_count; ++ri) {
+                const std::int32_t roof_under = stack_count > 0 ? stack[ri].under : col.roof_steps;
+                const std::int32_t roof_over  = stack_count > 0 ? stack[ri].top   : col.roof_top;
+                const TileKind roof_top_kind  = stack_count > 0 ? stack[ri].top_kind : col.roof_top_kind;
+                const TileKind roof_side_kind = stack_count > 0 ? stack[ri].side_kind : col.roof_side_kind;
+                if (roof_over <= roof_under) continue;
+                const std::uint8_t style = style_at(c, roof_top_kind);
+
+                // The hillside over the cave, as one whole-tile quad. It meets the merged
+                // quadrants beside it edge to edge rather than mid-span wherever `max_merge` is
+                // 1 -- which is every world that bends its chunks, since a merged quad spanning
+                // two tiles would cut a chord under the ground between them.
+                library.append_styled(library.full_top(), origin_lifted(c, roof_over - 1, 0.0f),
+                                      scale, encode_surface_flat(roof_top_kind), false,
+                                      out.vertices, out.indices);
+                // The ceiling, facing down into the span.
+                library.append_styled(library.full_bottom(), origin_lifted(c, roof_under, 0.0f),
+                                      scale, encode_surface_flat(roof_side_kind), false,
+                                      out.vertices, out.indices);
+
+                for (const TileFace face : k_lateral_faces) {
+                    const glm::ivec2 nc = c + face_step(face);
+                    // Consecutive exposed cells become one stretched band, as a plain wall run
+                    // does above: a square set's straight piece is a flat quad with a horizontal
+                    // normal, so a vertical stretch moves no normal and rounds no profile.
+                    bool pending = false;
+                    std::int32_t top = 0, bottom = 0;
+                    auto flush = [&]() {
+                        if (!pending) return;
+                        pending = false;
+                        library.append_styled(
+                            library.straight(style, false, lateral_quarter_turns(face)),
+                            origin_lifted(c, bottom, 0.0f), scale,
+                            encode_surface_flat(roof_side_kind), false, out.vertices,
+                            out.indices,
+                            glm::vec3(1.0f, 1.0f, static_cast<float>(top - bottom + 1)));
+                    };
+                    for (std::int32_t cell = roof_over - 1; cell >= roof_under; --cell) {
+                        // Against ordinary rock there is nothing to draw: the hill is continuous
+                        // through the cells of this roof, and a face there would be buried in it.
+                        if (solid_at(pad, pad.at(nc), cell)) {
+                            flush();
+                            continue;
+                        }
+                        if (pending && bottom == cell + 1) {
+                            bottom = cell;
+                            continue;
+                        }
+                        flush();
+                        pending = true;
+                        top = cell;
+                        bottom = cell;
+                    }
+                    flush();
+                }
+                }   // every roof of this column
+            }
+        }
+    }
+}
+
+
+/**
  * @brief Meshes a chunk whose columns have sub-step heights by TILTING each tile's top instead
  *        of walling the difference off.
  *
@@ -88,36 +214,76 @@ namespace {
  * whatever its neighbours do, so gentle ground costs LESS than the terraced mesher's stamped
  * quadrants, and the drop a band would stamp into a rib is simply the slope of the quad.
  *
- * A terrace boundary -- two columns whose whole `steps` differ -- is still a hard wall, so a
- * cliff stays a cliff and the world keeps its blocky read. Only the sub-step part is smoothed.
+ * Under `Tilt` a terrace boundary -- two columns whose whole `steps` differ -- is still a hard
+ * wall, so a cliff stays a cliff and the world keeps its blocky read; only the sub-step part is
+ * smoothed. Under `Smooth` that boundary welds too and no wall is emitted between two open
+ * columns at all, so there is no terrace left: a drop of any size is the slope of a top quad.
  *
  * ### Why it is watertight
  *
- * A corner's height is the mean of those of the four columns around it whose `steps` equal the
- * asking tile's. That predicate names the same set of columns for any two tiles that share both
- * the corner and the terrace, so they compute the same height there and their tops meet exactly
- * -- no epsilon, no ordering. Two tiles on DIFFERENT terraces disagree by construction, and the
- * wall between them spans precisely from the lower tile's corner heights to the upper tile's,
- * so the shell closes there too.
+ * A corner's height is the mean of those of the four columns around it whose span GROUP equals
+ * the asking tile's -- the terrace under `Tilt`, and only whether a column is roofed under
+ * `Smooth`. Either way the predicate is equality on a value and therefore transitive, so it
+ * names the same set of columns for any two tiles sharing both the corner and the group: they
+ * compute the same height there and their tops meet exactly, with no epsilon and no ordering.
+ * (A "weld if within N steps" rule would NOT be transitive, and is why no such threshold
+ * exists here.) Two tiles in DIFFERENT groups disagree by construction, and the wall between
+ * them spans precisely from the lower tile's corner heights to the upper tile's, so the shell
+ * closes there too.
+ *
+ * Normals under `Smooth` are the gradient of that same corner field, taken as a 2x2 difference
+ * over the four columns a corner already reads -- see corner_normal() for why it is not a
+ * difference over neighbouring corners.
+ *
+ * Neither rule has a span concept, so a roofed column still renders as its floor alone (the
+ * module README's open items). Nothing shipped pairs a roof with a sub-step world.
  *
  * Square-edged sets only (TileMeshLibrary::sides_are_square()). A set with a lip has geometry
  * in the top half-tile that a tilted quad does not model.
  */
-void mesh_chunk_tilted(const ColumnPad& pad, const TerrainParams& params, ChunkMeshData& out) {
+void mesh_chunk_welded(const ColumnPad& pad, const TileMeshLibrary& library,
+                       const TerrainParams& params, TerrainParams::TileTopRule rule,
+                       int style_override, std::int32_t native_border, ChunkMeshData& out) {
     const std::int32_t n = params.chunk_size;
     if (n <= 0) return;
     const float ts = params.tile_size, hs = params.height_step;
     const float fu = hs / static_cast<float>(k_sub_steps);
     const std::int32_t soil = std::max(0, params.soil_depth_steps);
+    const bool smooth = rule == TerrainParams::TileTopRule::Smooth;
 
-    // One quad a tile, plus a wall where a terrace boundary needs one.
+    // One quad a tile, plus a wall where a span boundary needs one.
     const std::size_t tiles = static_cast<std::size_t>(n) * static_cast<std::size_t>(n);
     out.vertices.reserve(tiles * 8);
     out.indices.reserve(tiles * 12);
 
-    // One triangle, with its OWN normal. A tilted top's four corners are not coplanar, so a
-    // quad's two triangles genuinely face different ways; giving both the first one's normal
-    // leaves the second lit as, and tested as, a back face.
+    // The group a column welds with. Transitive BY CONSTRUCTION -- it is equality on a value, not
+    // a threshold -- which is what makes corner_fine() below watertight: two tiles that share a
+    // corner and a group select the SAME four columns and so compute the same height there, with
+    // no epsilon and no ordering. A "weld if within N steps" rule is not transitive and cracks.
+    //
+    // Tilt groups by terrace, so a whole-step boundary stays a wall. Smooth groups only by
+    // whether a column carries a roof, so every boundary between two open columns welds and the
+    // terraces go -- but a roof's hillside still never averages into the cave floor beside it.
+    struct Group {
+        std::int32_t steps;
+        bool roofed;
+        bool operator==(const Group& o) const { return steps == o.steps && roofed == o.roofed; }
+    };
+    auto group_of = [&](const TileColumn& c) -> Group {
+        // Smooth drops the TERRACE from the group but keeps `roofed`. Both halves are needed.
+        // Dropping the terrace is what removes the steps. Keeping `roofed` is what stops a cave
+        // FLOOR -- which may be a hundred steps down -- welding into the solid ground beside its
+        // mouth and dragging the whole surface into the chamber: on a cave-rich world that turns
+        // the ground into sheets. The spikes this partition used to cause, where one corner
+        // averaged a subset and the corner beside it averaged all four, are handled by the cliff
+        // rule in corner_height(): such a corner spans a large spread and snaps to the highest of
+        // its four, which both tiles agree on.
+        return smooth ? Group{0, c.roofed} : Group{c.steps, c.roofed};
+    };
+
+    // One triangle, with its OWN normal -- the flat read, and what Tilt keeps. A tilted top's four
+    // corners are not coplanar, so a quad's two triangles genuinely face different ways; giving
+    // both the first one's normal leaves the second lit as, and tested as, a back face.
     auto emit_tri = [&](const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, float code) {
         const glm::vec3 cr = glm::cross(b - a, c - a);
         if (glm::length(cr) < 1e-12f) return;
@@ -143,14 +309,33 @@ void mesh_chunk_tilted(const ColumnPad& pad, const TerrainParams& params, ChunkM
         emit_tri(a, c, d, code);
     };
 
-    // The height of the grid corner `(cx, cy)` as the terrace `steps` sees it, in quanta.
-    auto corner_fine = [&](std::int32_t cx, std::int32_t cy, std::int32_t steps) {
+    // A top whose four corners carry their own normals, so the surface shades as one sheet rather
+    // than as its triangles. Positions and the tangent rule are emit_tri()'s, so a corner shared
+    // with the next tile still welds to it.
+    auto emit_top_shaded = [&](const glm::vec3* p, const glm::vec3* nrm, float code) {
+        const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
+        for (int i = 0; i < 4; ++i) {
+            const glm::vec3& nv = nrm[i];
+            const glm::vec3 axis = std::abs(nv.z) < 0.9f ? glm::vec3(0.0f, 0.0f, 1.0f)
+                                                         : glm::vec3(1.0f, 0.0f, 0.0f);
+            coopa::gfx::engine::data::Vertex v;
+            v.position = p[i];
+            v.normal   = nv;
+            v.uv       = glm::vec2(code, 0.0f);
+            v.tangent  = glm::vec4(glm::normalize(glm::cross(axis, nv)), 1.0f);
+            out.vertices.push_back(v);
+        }
+        for (const std::uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) out.indices.push_back(base + i);
+    };
+
+    // The height of the grid corner `(cx, cy)` as a column of group `g` sees it, in quanta.
+    auto corner_fine = [&](std::int32_t cx, std::int32_t cy, Group g) {
         std::int64_t sum = 0;
         std::int32_t count = 0;
         for (std::int32_t dy = -1; dy <= 0; ++dy) {
             for (std::int32_t dx = -1; dx <= 0; ++dx) {
                 const TileColumn& c = pad.at(cx + dx, cy + dy);
-                if (c.steps != steps) continue;
+                if (!(group_of(c) == g)) continue;
                 sum += c.fine();
                 ++count;
             }
@@ -159,27 +344,104 @@ void mesh_chunk_tilted(const ColumnPad& pad, const TerrainParams& params, ChunkM
         return count > 0 ? static_cast<float>(static_cast<double>(sum) / count) : 0.0f;
     };
 
+    // One corner height, from ONE scan of the four columns around it.
+    //
+    // Normally their mean, which is what removes a terrace. But over a CLIFF the mean also pulls
+    // the top edge down, and by a different amount depending on how many of the four are high --
+    // on a cliff running diagonally to the grid that fraction alternates tile by tile and the
+    // edge comes out as a sawtooth of tall thin triangles. Past `height_smooth_cliff_steps` of
+    // spread the corner takes the HIGHEST of the four instead, so a cliff keeps a crisp top edge
+    // and every corner along it agrees.
+    //
+    // Both rules read the same four columns, so the chunk on the other side of the corner picks
+    // the same one and computes the same height: watertight, with no epsilon. That is why the
+    // test is on the CORNER's own spread and not on a pair of columns -- a pairwise "weld if
+    // within N" is not transitive and would crack.
+    const std::int64_t cliff_spread =
+        static_cast<std::int64_t>(std::max(1, params.height_smooth_cliff_steps)) * k_sub_steps;
+    auto corner_height = [&](std::int32_t cx, std::int32_t cy, Group g) {
+        std::int64_t sum = 0;
+        std::int32_t count = 0, lo = 0, hi = 0;
+        bool first = true;
+        for (std::int32_t dy = -1; dy <= 0; ++dy) {
+            for (std::int32_t dx = -1; dx <= 0; ++dx) {
+                const TileColumn& c = pad.at(cx + dx, cy + dy);
+                const std::int32_t v = c.fine();
+                if (first) { lo = hi = v; first = false; }
+                else       { lo = std::min(lo, v); hi = std::max(hi, v); }
+                if (!(group_of(c) == g)) continue;
+                sum += v;
+                ++count;
+            }
+        }
+        if (smooth && static_cast<std::int64_t>(hi) - lo > cliff_spread) {
+            return static_cast<float>(hi);
+        }
+        // The asking tile is always one of the four, so `count` is never 0.
+        return count > 0 ? static_cast<float>(static_cast<double>(sum) / count) : 0.0f;
+    };
+
+    // The surface normal at grid corner `(cx, cy)`: a 2x2 central difference over the SAME four
+    // columns corner_fine() reads, which is the gradient of the bilinear patch they define.
+    //
+    // Deliberately not a central difference over neighbouring CORNER heights: that would want
+    // columns two outside the chunk, and the pad carries one. A one-sided fallback at the rim
+    // would leave two chunks disagreeing about the normal along the edge they share -- not a
+    // crack, but a lighting seam on every chunk boundary. This form reads only what is already
+    // in the pad, so both chunks compute it identically.
+    auto corner_normal = [&](std::int32_t cx, std::int32_t cy) {
+        const float h00 = static_cast<float>(pad.at(cx - 1, cy - 1).fine());
+        const float h10 = static_cast<float>(pad.at(cx,     cy - 1).fine());
+        const float h01 = static_cast<float>(pad.at(cx - 1, cy    ).fine());
+        const float h11 = static_cast<float>(pad.at(cx,     cy    ).fine());
+        const float dzdx = ((h10 + h11) - (h00 + h01)) * 0.5f * fu / ts;
+        const float dzdy = ((h01 + h11) - (h00 + h10)) * 0.5f * fu / ts;
+        return glm::normalize(glm::vec3(-dzdx, -dzdy, 1.0f));
+    };
+
     for (std::int32_t ly = 0; ly < n; ++ly) {
         for (std::int32_t lx = 0; lx < n; ++lx) {
             const TileColumn& col = pad.at(lx, ly);
             out.max_steps = std::max(out.max_steps, col.steps + (col.sub > 0 ? 1 : 0));
+            const Group g = group_of(col);
+
+            // A ROOFED column keeps the flat top the terraced walk gives it, even under Smooth.
+            // Its floor is a cave floor: welding tilts it, and a tilted floor no longer covers
+            // its own tile squarely -- `planet_cave_mesh` fails it as a gap to fall through, and
+            // the wall beside it ends up facing into rock. Smoothing is for the open ground; a
+            // chamber is geometry the span model owns.
+            const bool weld_top = smooth && !col.roofed;
 
             const float x0 = static_cast<float>(lx) * ts, x1 = x0 + ts;
             const float y0 = static_cast<float>(ly) * ts, y1 = y0 + ts;
             // Corners in the order (x0,y0) (x1,y0) (x1,y1) (x0,y1), so the quad faces up.
-            const float z00 = corner_fine(lx, ly, col.steps) * fu;
-            const float z10 = corner_fine(lx + 1, ly, col.steps) * fu;
-            const float z11 = corner_fine(lx + 1, ly + 1, col.steps) * fu;
-            const float z01 = corner_fine(lx, ly + 1, col.steps) * fu;
-            emit_quad({x0, y0, z00}, {x1, y0, z10}, {x1, y1, z11}, {x0, y1, z01},
-                      encode_surface_flat(col.top_kind));
+            const float flat_z = static_cast<float>(col.fine()) * fu;
+            const glm::vec3 p[4] = {
+                {x0, y0, weld_top ? corner_height(lx,     ly,     g) * fu : flat_z},
+                {x1, y0, weld_top ? corner_height(lx + 1, ly,     g) * fu : flat_z},
+                {x1, y1, weld_top ? corner_height(lx + 1, ly + 1, g) * fu : flat_z},
+                {x0, y1, weld_top ? corner_height(lx,     ly + 1, g) * fu : flat_z},
+            };
+            const float code = encode_surface_flat(col.top_kind);
+            if (weld_top) {
+                const glm::vec3 nrm[4] = {
+                    corner_normal(lx,     ly    ), corner_normal(lx + 1, ly    ),
+                    corner_normal(lx + 1, ly + 1), corner_normal(lx,     ly + 1),
+                };
+                emit_top_shaded(p, nrm, code);
+            } else {
+                emit_quad(p[0], p[1], p[2], p[3], code);
+            }
 
-            // A wall only where the TERRACE changes: two columns on one terrace already meet
-            // exactly at the corners they share, which is the whole point.
+            // A wall only where the GROUP changes: two columns of one group already meet exactly
+            // at the corners they share, which is the whole point. Under Smooth that leaves no
+            // wall at all between two open columns -- a drop of any size is a steep top quad.
             for (const TileFace face : k_lateral_faces) {
                 const glm::ivec2 step = face_step(face);
                 const TileColumn& nb = pad.at(glm::ivec2(lx, ly) + step);
-                if (nb.steps >= col.steps) continue;
+                const Group gn = group_of(nb);
+                if (gn == g) continue;
+                if (nb.fine() >= col.fine()) continue;
 
                 // The two grid corners along this face, and the edge they span.
                 glm::ivec2 c0, c1;
@@ -188,27 +450,30 @@ void mesh_chunk_tilted(const ColumnPad& pad, const TerrainParams& params, ChunkM
                 else if (step.y > 0) { c0 = {lx + 1, ly + 1}; c1 = {lx,     ly + 1}; }
                 else                 { c0 = {lx,     ly};     c1 = {lx + 1, ly};     }
 
-                const glm::vec2 p0(static_cast<float>(c0.x) * ts, static_cast<float>(c0.y) * ts);
-                const glm::vec2 p1(static_cast<float>(c1.x) * ts, static_cast<float>(c1.y) * ts);
-                // Top from this column's terrace, bottom from the neighbour's own -- each side
+                const glm::vec2 q0(static_cast<float>(c0.x) * ts, static_cast<float>(c0.y) * ts);
+                const glm::vec2 q1(static_cast<float>(c1.x) * ts, static_cast<float>(c1.y) * ts);
+                // Top from this column's group, bottom from the neighbour's own -- each side
                 // computes its edge the same way its top quad did, so nothing is left open.
-                const float t0 = corner_fine(c0.x, c0.y, col.steps) * fu;
-                const float t1 = corner_fine(c1.x, c1.y, col.steps) * fu;
-                const float b0 = corner_fine(c0.x, c0.y, nb.steps) * fu;
-                const float b1 = corner_fine(c1.x, c1.y, nb.steps) * fu;
+                const float t0 = corner_height(c0.x, c0.y, g)  * fu;
+                const float t1 = corner_height(c1.x, c1.y, g)  * fu;
+                const float b0 = corner_height(c0.x, c0.y, gn) * fu;
+                const float b1 = corner_height(c1.x, c1.y, gn) * fu;
                 // The soil band hangs under the lip and the stone runs below it, exactly as the
                 // terraced mesher bands a wall -- a sloped split line rather than a level one.
                 const float s0 = std::max(b0, t0 - static_cast<float>(soil) * hs);
                 const float s1 = std::max(b1, t1 - static_cast<float>(soil) * hs);
                 if (s0 > b0 || s1 > b1) {
-                    emit_quad({p0.x, p0.y, b0}, {p1.x, p1.y, b1}, {p1.x, p1.y, s1}, {p0.x, p0.y, s0},
+                    emit_quad({q0.x, q0.y, b0}, {q1.x, q1.y, b1}, {q1.x, q1.y, s1}, {q0.x, q0.y, s0},
                               encode_surface_flat(TileKind::Stone));
                 }
-                emit_quad({p0.x, p0.y, s0}, {p1.x, p1.y, s1}, {p1.x, p1.y, t1}, {p0.x, p0.y, t0},
+                emit_quad({q0.x, q0.y, s0}, {q1.x, q1.y, s1}, {q1.x, q1.y, t1}, {q0.x, q0.y, t0},
                           encode_surface_flat(col.side_kind));
             }
         }
     }
+
+    // The span over a cave, exactly as the terraced walk gets it.
+    append_chunk_roofs(pad, library, params, style_override, native_border, out);
 }
 
 } // namespace
@@ -219,12 +484,18 @@ void mesh_chunk_styled(const ColumnPad& pad, const TileMeshLibrary& library,
     out.clear();
     if (!library.has_styles()) return;
 
-    // Asked for it, a sub-step difference is absorbed by sloping the two tops into each other
-    // instead of walling it; see mesh_chunk_tilted(). Off (the default), the walk below keeps
-    // every top flat and closes the drop with a band. A style LOD tier takes the same path --
-    // it is a whole-chunk restyle, and this mode has one style.
-    if (params.height_fine_tilt && params.height_fine > 1 && library.sides_are_square()) {
-        mesh_chunk_tilted(pad, params, out);
+    // Asked for it, a boundary is welded by meeting the two tops rather than walling it; see
+    // mesh_chunk_welded() for which boundaries each rule welds. Flat (the default) keeps every
+    // top level and closes a drop with a band. A style LOD tier takes the same path -- it is a
+    // whole-chunk restyle, and this mode has one style.
+    //
+    // The height_fine gate is load-bearing, not a nicety: ChunkBuildJob::run() zeroes every
+    // pad column's `sub` below it, so a welded rule there would average whole steps and come
+    // back as a step-quantised sheet. Asking for one at height_fine 1 is a no-op by design.
+    if (params.tile_top_rule != TerrainParams::TileTopRule::Flat && params.height_fine > 1 &&
+        library.sides_are_square()) {
+        mesh_chunk_welded(pad, library, params, params.tile_top_rule, style_override,
+                          native_border, out);
         return;
     }
 
@@ -608,99 +879,7 @@ void mesh_chunk_styled(const ColumnPad& pad, const TileMeshLibrary& library,
         }
     }
 
-    // --- Roofs: the three faces of a second solid span that the walk above does not reach ---
-    //
-    // A roofed column (`TileColumn::roofed`) is solid from 0 to `steps`, open above it, and solid
-    // again from `roof_steps` to `roof_top`. The walk above draws the FLOOR of that open span as
-    // the column's own top, and the rock standing beside the opening already runs its wall down
-    // past the gap to meet that floor -- so the sides of the space come for free. Three faces of
-    // the roof itself are left: its outer top, which is the hillside over the cave; its underside,
-    // which is the ceiling; and its outer sides, which exist only where the ground beside it has
-    // been cut away, and are the lintel over an entrance.
-    //
-    // Additive rather than a second turn of the walk above, because that walk's exposure tests,
-    // its two greedy merges and its end-section classification are all written against one span
-    // per column -- and none of them is needed here: a square set's roof has no lip to round, no
-    // fillet to turn and no corner to classify.
-    //
-    // Square sets only. On a lipped set the cap tier's round-over would appear on a ceiling's
-    // edges pointing the wrong way, and the convex foot would stand in the cave's own air, so
-    // such a world keeps exactly the behaviour it has: a roofed column renders as its floor alone.
-    if (library.sides_are_square()) {
-        for (std::int32_t ly = 0; ly < params.chunk_size; ++ly) {
-            for (std::int32_t lx = 0; lx < params.chunk_size; ++lx) {
-                const glm::ivec2  c   = {lx, ly};
-                const TileColumn& col = pad.at(c);
-                if (!col.roofed) continue;
-                out.max_steps = std::max(out.max_steps, col.roof_top);
-
-                // Every roof this column carries, not only its outermost. A column with one --
-                // which is most of them, and all of them on a world with a single-storey cave --
-                // takes the fields on the column itself and no arena entry; a stacked one walks
-                // its list. Each is drawn the same way, so a second storey costs only its own
-                // three faces.
-                const auto [stack, stack_count] = pad.roofs_of(col);
-                const std::size_t roof_count = stack_count > 0 ? stack_count : 1;
-                for (std::size_t ri = 0; ri < roof_count; ++ri) {
-                const std::int32_t roof_under = stack_count > 0 ? stack[ri].under : col.roof_steps;
-                const std::int32_t roof_over  = stack_count > 0 ? stack[ri].top   : col.roof_top;
-                const TileKind roof_top_kind  = stack_count > 0 ? stack[ri].top_kind : col.roof_top_kind;
-                const TileKind roof_side_kind = stack_count > 0 ? stack[ri].side_kind : col.roof_side_kind;
-                if (roof_over <= roof_under) continue;
-                const std::uint8_t style = style_at(c, roof_top_kind);
-
-                // The hillside over the cave, as one whole-tile quad. It meets the merged
-                // quadrants beside it edge to edge rather than mid-span wherever `max_merge` is
-                // 1 -- which is every world that bends its chunks, since a merged quad spanning
-                // two tiles would cut a chord under the ground between them.
-                library.append_styled(library.full_top(), origin_lifted(c, roof_over - 1, 0.0f),
-                                      scale, encode_surface_flat(roof_top_kind), false,
-                                      out.vertices, out.indices);
-                // The ceiling, facing down into the span.
-                library.append_styled(library.full_bottom(), origin_lifted(c, roof_under, 0.0f),
-                                      scale, encode_surface_flat(roof_side_kind), false,
-                                      out.vertices, out.indices);
-
-                for (const TileFace face : k_lateral_faces) {
-                    const glm::ivec2 nc = c + face_step(face);
-                    // Consecutive exposed cells become one stretched band, as a plain wall run
-                    // does above: a square set's straight piece is a flat quad with a horizontal
-                    // normal, so a vertical stretch moves no normal and rounds no profile.
-                    bool pending = false;
-                    std::int32_t top = 0, bottom = 0;
-                    auto flush = [&]() {
-                        if (!pending) return;
-                        pending = false;
-                        library.append_styled(
-                            library.straight(style, false, lateral_quarter_turns(face)),
-                            origin_lifted(c, bottom, 0.0f), scale,
-                            encode_surface_flat(roof_side_kind), false, out.vertices,
-                            out.indices,
-                            glm::vec3(1.0f, 1.0f, static_cast<float>(top - bottom + 1)));
-                    };
-                    for (std::int32_t cell = roof_over - 1; cell >= roof_under; --cell) {
-                        // Against ordinary rock there is nothing to draw: the hill is continuous
-                        // through the cells of this roof, and a face there would be buried in it.
-                        if (solid_at(pad, pad.at(nc), cell)) {
-                            flush();
-                            continue;
-                        }
-                        if (pending && bottom == cell + 1) {
-                            bottom = cell;
-                            continue;
-                        }
-                        flush();
-                        pending = true;
-                        top = cell;
-                        bottom = cell;
-                    }
-                    flush();
-                }
-                }   // every roof of this column
-            }
-        }
-    }
-
+    append_chunk_roofs(pad, library, params, style_override, native_border, out);
     // --- Interior quadrants, as greedy rectangles of equal height and kind, half a tile wide ---
     // (TOY_TERRAIN_NO_MERGE bypasses this: the loop above then marks nothing in `full`.)
     {
@@ -913,7 +1092,24 @@ void mesh_chunk_field(const ColumnPad& pad, const TerrainParams& params, std::in
     // descends past its neighbour's true surface rather than stopping a quantum short of it,
     // so the two tiers overlap at a seam instead of opening one.
     auto coarse_steps = [&](std::int32_t x, std::int32_t y) -> std::int32_t {
-        if (x < 0 || y < 0 || x >= n || y >= n) return pad.at(x, y).outer_top();
+        if (x < 0 || y < 0 || x >= n || y >= n) {
+            if (params.tile_top_rule == TerrainParams::TileTopRule::Flat) {
+                return pad.at(x, y).outer_top();
+            }
+            // A WELDED neighbour's edge is a mean of the columns around it, so it can sit below
+            // any one of their own tops -- including this column's. Descending to that top alone
+            // would leave a gap along the seam between the two tiers. The lowest top in the
+            // neighbourhood is never above the mean of any four of them, so the wall always
+            // reaches past it. Costs nothing visible: a wall bottom is already an overlap skirt.
+            const auto clamp_pad = [&](std::int32_t v) { return std::max(-1, std::min(n, v)); };
+            std::int32_t lo = pad.at(x, y).outer_top();
+            for (std::int32_t dy = -1; dy <= 1; ++dy) {
+                for (std::int32_t dx = -1; dx <= 1; ++dx) {
+                    lo = std::min(lo, pad.at(clamp_pad(x + dx), clamp_pad(y + dy)).outer_top());
+                }
+            }
+            return lo;
+        }
         return cell_at(x, y).steps;
     };
 

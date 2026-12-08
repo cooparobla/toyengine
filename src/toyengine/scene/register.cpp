@@ -804,7 +804,18 @@ void register_scene_components(coopa::gfx::core::Device& device,
             read(node, "height_step", params.height_step);
             read(node, "height_scale", params.height_scale);
             read(node, "height_fine", params.height_fine);
-            read(node, "height_fine_tilt", params.height_fine_tilt);
+            if (node.contains("top_rule")) {
+                std::string rule;
+                io::yaml::read(node, "top_rule", rule);
+                using Rule = world::TerrainParams::TileTopRule;
+                if (rule == "flat")        params.tile_top_rule = Rule::Flat;
+                else if (rule == "tilt")   params.tile_top_rule = Rule::Tilt;
+                else if (rule == "smooth") params.tile_top_rule = Rule::Smooth;
+                else {
+                    std::cout << "[terrain] top_rule '" << rule
+                              << "' is not one of flat|tilt|smooth; keeping flat\n";
+                }
+            }
             if (node.contains("chunk_size")) {
                 params.chunk_size = node.at("chunk_size").get_value<std::int32_t>();
             }

@@ -305,20 +305,57 @@ struct TerrainParams {
     std::int32_t height_fine = 1;
 
     /**
-     * @brief Whether a sub-step difference TILTS the two tops to meet, instead of walling it.
+     * @brief How a tile top meets its neighbours'. `Flat` is the voxel read; see mesh_chunk_styled().
      *
-     * Off -- the default -- every tile top stays dead flat and a drop shorter than a step is
-     * closed by one band stretched to exactly that drop. That is the voxel read: a tile is a
-     * flat-topped block, just no longer one whose height is a whole number of steps.
+     * Three different things in this module are called smooth and this is only one of them. The
+     * tile SETS (`tileset_round`, `tileset_soft`) round a tile's own silhouette with authored
+     * shapes picked per neighbourhood by tile_topology.h, and still leave one terrace per step.
+     * `ChunkLod::smooth` rewrites NORMALS on a re-meshed level and moves no vertex. This decides
+     * where a top's CORNERS sit, which is geometry -- and it is the only one of the three that
+     * can remove a terrace.
      *
-     * On, a sub-step difference is absorbed by sloping the tops into each other and no band is
-     * emitted at all, which costs fewer triangles than terracing does. It reads as smooth
-     * ground rather than fine blocks, and because the tiles along a contour of a smooth
-     * elevation field quantise alike, the bands it avoids are the ones that would otherwise
-     * line up into visible ribs. Both expressions read the SAME stored heights, so switching is
-     * a re-mesh and never a re-bake.
+     * `Flat` -- every tile top dead level; a drop shorter than a step is closed by one band
+     * stretched to exactly that drop. A tile is a flat-topped block whose height is simply no
+     * longer a whole number of steps.
+     *
+     * `Tilt` -- a SUB-STEP difference is absorbed by sloping the two tops into each other and no
+     * band is emitted, which costs fewer triangles than terracing does. A whole-step boundary
+     * still walls, so the terraces stay and only the fine blocks between them go.
+     *
+     * `Smooth` -- a corner is the mean of the four columns around it, so EVERY boundary between
+     * two columns of one span class welds and no wall is emitted between them at all: one
+     * continuous grid, each corner normal the gradient of that same height field. No terrace is
+     * left to see, and a drop of any size comes out as a steep quad rather than a riser -- which
+     * is what a displaced height field gives too.
+     *
+     * The weld rule is EQUALITY on a span class, never a threshold, and that is load-bearing:
+     * equality is transitive, so two tiles sharing a corner select the same four columns and
+     * compute the same height there. Watertight with no epsilon and no ordering. A "weld if
+     * within N steps" rule is NOT transitive and cracks.
+     *
+     * All three read the SAME stored heights, so switching is a re-mesh and never a re-bake.
+     * `Tilt` and `Smooth` both need `height_fine > 1` and a square-edged set: below that the pad
+     * carries no sub-steps at all and both fall back to `Flat` behaviour.
      */
-    bool height_fine_tilt = false;
+    enum class TileTopRule : std::uint8_t { Flat, Tilt, Smooth };
+
+    /**
+     * @brief The drop, in whole steps across one corner, that `Smooth` stops averaging over.
+     *
+     * Welding is a mean of the four columns around a corner, which is what removes a terrace --
+     * but over a CLIFF it also averages the top edge down, and by a different amount depending on
+     * how many of the four columns are high. On a cliff that runs diagonally to the grid that
+     * fraction alternates tile by tile and the edge comes out as a sawtooth of tall thin
+     * triangles. Above this spread the corner takes the HIGHEST of its four instead, so a cliff
+     * keeps a crisp top edge and every corner along it agrees.
+     *
+     * Still watertight: both rules are pure functions of the same four columns, so two chunks
+     * sharing a corner pick the same rule and compute the same height. This is why the test is on
+     * the CORNER's own spread rather than on a pair of columns -- a pairwise "weld if within N"
+     * is not transitive and would crack.
+     */
+    std::int32_t height_smooth_cliff_steps = 2;
+    TileTopRule tile_top_rule = TileTopRule::Flat;
 
     /** @brief World height of the full `[0, 1]` elevation range -- the vertical scale of the world. */
     float height_scale = 16.0f;

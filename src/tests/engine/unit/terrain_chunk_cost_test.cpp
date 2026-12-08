@@ -143,7 +143,8 @@ COOPA_TEST(a_sub_step_chunk_costs_near_what_a_terraced_one_does) {
     struct Totals { double mesh_ms, weld_ms; std::size_t verts, tris; };
     const auto measure = [&](bool fine, std::int32_t height_fine, bool tilt = false) {
         params.height_fine = height_fine;
-        params.height_fine_tilt = tilt;
+        params.tile_top_rule = tilt ? world::TerrainParams::TileTopRule::Tilt
+                                    : world::TerrainParams::TileTopRule::Flat;
         std::vector<double> mesh_ms, weld_ms;
         std::size_t verts = 0, tris = 0;
         for (std::uint32_t rep = 0; rep < 24; ++rep) {

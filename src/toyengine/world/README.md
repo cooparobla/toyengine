@@ -945,8 +945,8 @@ on a roofed column they move the floor and can eat the space over it; and `Terra
 snapshot at all. A runtime tool needs neither -- planetoy drives this one from the mouse -- but
 a brush without an undo is not a brush. Lighting an enclosed space is also open: `ambient_intensity` and
 `sky_ground` reach every pixel, so an interior is lit as if it were outdoors until a local
-`Volume` or an occlusion term says otherwise. `mesh_chunk_tilted()` (`height_fine_tilt`) has no
-span concept and renders a roofed column's floor alone. Waterfalls
+`Volume` or an occlusion term says otherwise. `mesh_chunk_welded()` (`top_rule: tilt` and
+`top_rule: smooth`) has no span concept and renders a roofed column's floor alone. Waterfalls
 as their own effect (a river's step is a steep slope of its surface),
 rivers/roads/towns as 3D geometry, loading only the `.terra` chunks near the camera (the file
 format allows it; everything is loaded today), and a per-tile tile-set override. A mode-agnostic

@@ -43,9 +43,9 @@ cd "$(dirname "$0")/.."
 readonly ROOTS=(src/toyengine src/editor src/tests docs .claude/skills)
 readonly PATTERN='planet|cube.?sphere'
 
-# A line that names planetoy is pointing at the project that has planets, which is allowed and
-# is how the pointers stay findable. Everything else naming a planet is a finding.
-hits=$(grep -rniE "$PATTERN" "${ROOTS[@]}" 2>/dev/null | grep -viE 'planetoy') || true
+# A line that names planetoy or planetlandia is pointing at a project that has planets, which is
+# allowed and is how the pointers stay findable. Everything else naming a planet is a finding.
+hits=$(grep -rniE "$PATTERN" "${ROOTS[@]}" 2>/dev/null | grep -viE 'planetoy|planetlandia') || true
 
 if [[ -n "$hits" ]]; then
     echo "$hits"

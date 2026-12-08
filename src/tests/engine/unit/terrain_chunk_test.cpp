@@ -154,7 +154,7 @@ COOPA_TEST(a_tilted_sub_step_drop_costs_no_wall) {
     TerrainParams params = make_test_params(4);
     params.soil_depth_steps = 1;
     params.height_fine = 64;
-    params.height_fine_tilt = true;
+    params.tile_top_rule = world::TerrainParams::TileTopRule::Tilt;
 
     ColumnPad pad = make_flat_pad(4, 3);
     pad.at(1, 1).sub = k_sub_steps / 4;

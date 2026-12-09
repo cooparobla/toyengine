@@ -333,11 +333,20 @@ struct TerrainParams {
      * compute the same height there. Watertight with no epsilon and no ordering. A "weld if
      * within N steps" rule is NOT transitive and cracks.
      *
-     * All three read the SAME stored heights, so switching is a re-mesh and never a re-bake.
-     * `Tilt` and `Smooth` both need `height_fine > 1` and a square-edged set: below that the pad
-     * carries no sub-steps at all and both fall back to `Flat` behaviour.
+     * `Surface` -- the whole chunk is ONE continuous height-field mesh, at LOD 0 and at every
+     * `field` level alike (mesh_chunk_surface(), terrain_chunk.h): a corner is the plain mean of
+     * the four columns around it, every level samples that same corner function, and no level
+     * carries a wall, a terrace or a block. Kinds blend across each triangle instead of changing
+     * per tile -- see encode_surface_corners() (tile_topology.h) for what the vertices carry.
+     * A `field` level's `stride` still sets its density; `native_border` and `smooth` are
+     * meaningless here and ignored.
+     *
+     * All four read the SAME stored heights, so switching is a re-mesh and never a re-bake.
+     * `Tilt`, `Smooth` and `Surface` all need `height_fine > 1` to have sub-steps to interpolate;
+     * `Tilt` and `Smooth` also need a square-edged set, and below either they fall back to `Flat`
+     * behaviour. `Surface` draws no tile pieces at all, so it needs neither.
      */
-    enum class TileTopRule : std::uint8_t { Flat, Tilt, Smooth };
+    enum class TileTopRule : std::uint8_t { Flat, Tilt, Smooth, Surface };
 
     /**
      * @brief The drop, in whole steps across one corner, that `Smooth` stops averaging over.
@@ -556,6 +565,23 @@ struct TerrainParams {
          */
         bool smooth = false;
     };
+
+    /**
+     * @struct ChunkTessellation
+     * @brief Hardware tessellation of every chunk renderer near the camera.
+     *
+     * Copied onto each chunk's `MeshRenderer::tessellation` when it is published. It only buys
+     * detail if the terrain's surface shader registers a tessellation evaluation stage that
+     * displaces (SurfaceShaderDesc::tese); a shader without one draws untessellated whatever
+     * this says. Off by default.
+     */
+    struct ChunkTessellation {
+        bool  enabled      = false;  /**< Tessellate chunks at all. */
+        float edge_pixels  = 8.0f;   /**< Target screen length of one tessellated edge, in pixels. */
+        float max_factor   = 16.0f;  /**< Most subdivisions per patch edge. */
+        float max_distance = 80.0f;  /**< World distance past which a patch is not subdivided. */
+    };
+    ChunkTessellation chunk_tessellation;
 
     /** @brief Most levels a chunk mesh carries, past LOD 0. */
     static constexpr std::size_t k_max_chunk_lods = 4;

@@ -207,6 +207,8 @@ struct TileColumn {
     TileKind     roof_side_kind = TileKind::Stone; /**< @brief Surface of the roof's lateral faces. */
     /** @brief Whether this column has a roof at all. False on every world that has none. */
     bool         roofed = false;
+    /** @brief Ground levelled to stand something on (TileCell::Level): the surface stays flat here. */
+    bool         level = false;
     /**
      * @brief Where this column's roofs are in `ColumnPad::roofs`, when it has more than one.
      *

@@ -338,3 +338,52 @@ COOPA_TEST(a_height_plane_bakes_water_levels_unrounded) {
            "levels: the smooth bake differs from the terraced one by at most half a step (" +
            std::to_string(worst_shift) + ")");
 }
+
+COOPA_TEST(a_point_sample_agrees_with_the_tile_record_it_extends) {
+    using namespace toy::world;
+
+    QuietLogger logger;
+    coopa::maps::MapConfig config = toy::mapgen::default_generator();
+    config.seed      = 31;
+    config.grid_size = 24;
+    config = coopa::maps::derived_config(config);
+    coopa::maps::MapGenerator generator(config, logger);
+    generator.generate();
+
+    TerrainParams params = make_test_params(16);
+    params.height_scale = 32.0f;
+    params.world_tiles  = config.grid_size * 8;
+    TerrainSampler sampler;
+    sampler.build(config, std::move(generator.graph()), params);
+
+    // sample_point() is cell_at()'s record plus the unrounded heights it was cut from: on every
+    // point they must name the same kinds and flags, agree on whether water stands there, and
+    // a channel's cut must be what took the river tile's ground down -- never negative, and only
+    // where the record says a river runs.
+    const double per_unit = 8.0;
+    std::size_t hint_a = 0, hint_b = 0, points = 0, wet = 0, disagree = 0, bad_cut = 0, rivers = 0;
+    for (double gy = 0.5; gy < config.grid_size; gy += 0.37) {
+        for (double gx = 0.5; gx < config.grid_size; gx += 0.37) {
+            const coopa::maps::MapPoint p{gx, gy};
+            const TileCell cell = sampler.cell_at(p, per_unit, glm::dvec3(1.0, 0.0, 0.0), glm::dvec3(0.0, 1.0, 0.0), hint_a);
+            const PointSample s = sampler.sample_point(p, per_unit, glm::dvec3(1.0, 0.0, 0.0), glm::dvec3(0.0, 1.0, 0.0), hint_b);
+            ++points;
+            if (s.cell.top_kind() != cell.top_kind() || s.cell.flags != cell.flags ||
+                s.cell.temperature != cell.temperature || s.wet != cell.wet()) {
+                ++disagree;
+            }
+            if (s.wet) {
+                ++wet;
+                if (s.surface < s.ground - 1e-9) ++bad_cut;
+            }
+            if (s.channel_cut < 0.0 || (s.channel_cut > 0.0 && !cell.has(TileCell::River))) ++bad_cut;
+            if (s.channel_cut > 0.0) ++rivers;
+        }
+    }
+    require(points > 1000 && wet > 50, "point: the map has land and water to sample");
+    expect(disagree == 0, "point: the sample names the record's own kinds, flags and water (" +
+                              std::to_string(disagree) + " of " + std::to_string(points) + " disagreed)");
+    expect(bad_cut == 0, "point: water stands on its ground and a cut is only a river's (" +
+                             std::to_string(bad_cut) + " wrong)");
+    expect(rivers > 0, "point: the map's rivers cut their channels");
+}

@@ -289,6 +289,32 @@ void mesh_chunk_field(const ColumnPad& pad, const TerrainParams& params, std::in
                       std::int32_t native_border, ChunkMeshData& out);
 
 /**
+ * @brief Meshes a chunk as ONE continuous height field: what TileTopRule::Surface draws at LOD 0
+ *        (`stride` 1) and at every `field` level (`stride` > 1).
+ *
+ * A grid corner's height is the plain mean of the four columns around it, and its normal the
+ * gradient of that same field, so the surface has no terrace, wall or block anywhere. Every level
+ * samples the one corner function, so a coarse level interpolates the fine one exactly at its own
+ * vertices and a camera crossing a level boundary sees the shape soften rather than change.
+ *
+ * **Why the seam holds.** The chunk's rim is meshed at one vertex per tile corner at EVERY
+ * stride: only the interior is `stride` tiles to a cell, and the ring between the two is zipped
+ * with triangles whose vertices are all corners of one or the other. Two chunks sharing an edge
+ * therefore emit the same vertices along it, from the same four columns each, whatever levels
+ * they draw -- watertight with no skirt and no overlap, and with no T-junction either.
+ *
+ * Every triangle is emitted with its OWN three vertices, so it can carry its three corner kinds in
+ * one exact code (encode_surface_corners()) and its barycentric weights one-hot in the vertices'
+ * `tangent.xyz` -- which is what lets a shader blend kinds smoothly across a triangle instead of
+ * switching them per tile. `tangent.w` is 1. The tangent is therefore not a tangent on this mesh;
+ * a shader drawing it derives its own frame.
+ *
+ * @param stride Tiles per interior cell; clamped to `[1, chunk_size]`.
+ */
+void mesh_chunk_surface(const ColumnPad& pad, const TerrainParams& params, std::int32_t stride,
+                        ChunkMeshData& out);
+
+/**
  * @brief Averages `mesh`'s normals across the faces meeting at each position, so a level built
  *        from flat quads shades as a rounded surface instead of a staircase.
  *

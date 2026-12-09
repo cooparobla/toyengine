@@ -66,6 +66,31 @@ namespace toy {
 namespace world {
 
 /**
+ * @struct PointSample
+ * @brief The map at one point, continuous: heights in mapcoopa's own height units, unrounded.
+ *
+ * What `TerrainSampler::sample_point()` answers for a consumer that builds its own surface
+ * rather than a column of whole steps. Multiply a height by `TerrainParams::height_scale` for
+ * world units.
+ */
+struct PointSample {
+    /** @brief Kinds, flags and climate, exactly as `cell_at()` records them at the point. */
+    TileCell cell;
+    /** @brief Ground height, with any river channel's cut already taken out of it. */
+    double ground = 0.0;
+    /** @brief How far a river channel lowered the ground here; 0 away from any watercourse. */
+    double channel_cut = 0.0;
+    /** @brief Whether water (of any fluid) stands at the point. */
+    bool wet = false;
+    /** @brief The water's surface height; the ground when dry. */
+    double surface = 0.0;
+    /** @brief What shape of body the water belongs to. */
+    coopa::maps::WaterKind water_kind = coopa::maps::WaterKind::None;
+    /** @brief What the water is. */
+    coopa::maps::SurfaceFluid fluid = coopa::maps::SurfaceFluid::Water;
+};
+
+/**
  * @class TerrainSampler
  * @brief A generated map, plus the O(1) queries the tile system asks of it.
  */
@@ -180,6 +205,27 @@ public:
         cell_hint = nearest_cell_(p, cell_hint);
         return record_(graph_.centers[cell_hint], p, per_unit, across, along);
     }
+
+    /**
+     * @brief The map at a point, continuous: `cell_at()`'s record plus the unrounded heights it
+     *        was terraced from.
+     *
+     * For a surface that is not built of steps -- the ground and the water at mapcoopa's own
+     * precision, and how much of that ground a river channel took away, so a consumer drawing
+     * its own channel can start from the uncut bank. Same arguments as `cell_at()`.
+     */
+    PointSample sample_point(const coopa::maps::MapPoint& p, double per_unit,
+                             const glm::dvec3& across, const glm::dvec3& along,
+                             std::size_t& cell_hint) const {
+        PointSample out;
+        cell_hint = nearest_cell_(p, cell_hint);
+        out.cell = record_(graph_.centers[cell_hint], p, per_unit, across, along, true, nullptr,
+                           &out);
+        return out;
+    }
+
+    /** @brief The river channels cut into the sampled ground, and each river's banked surface. */
+    const coopa::maps::RiverChannels& channels() const { return channels_; }
 
     /**
      * @brief `cell_at()`, and the extra roofs the column needs if it has more than one.
@@ -406,18 +452,28 @@ private:
     TileCell record_(const coopa::maps::MapCenter& cell, const coopa::maps::MapPoint& p, double per_unit,
                      const glm::dvec3& across, const glm::dvec3& along,
                      bool continuous_water_level = false,
-                     std::vector<world::TileSpanRecord>* spans_out = nullptr) const {
+                     std::vector<world::TileSpanRecord>* spans_out = nullptr,
+                     PointSample* point_out = nullptr) const {
         TileCell r;
         r.temperature = TileCell::quantise01(cell.temperature);
         r.moisture    = TileCell::quantise01(cell.moisture);
         r.region      = cell.region >= 0 && cell.region < 0xFFFF ? static_cast<std::uint16_t>(cell.region) : TileCell::k_no_id;
         r.country     = cell.country >= 0 && cell.country < 0xFFFF ? static_cast<std::uint16_t>(cell.country) : TileCell::k_no_id;
         r.set(TileCell::Coast, cell.coast);
-        r.set(TileCell::River, graph_.channel_cut(cell, p, channels_) > 0.0);
+        const double cut = graph_.channel_cut(cell, p, channels_);
+        r.set(TileCell::River, cut > 0.0);
 
         // A river narrower than a tile would land on a tile centre only here and there -- a dotted
         // line of pits. Asked at the grid's own resolution, mapcoopa widens it to a continuous run.
         const coopa::maps::WaterSample water = water_->at(cell, p, k_river_min_half_tiles / per_unit);
+        if (point_out != nullptr) {
+            point_out->ground = water.ground;
+            point_out->channel_cut = cut;
+            point_out->wet = water.wet();
+            point_out->surface = water.surface;
+            point_out->water_kind = water.kind;
+            point_out->fluid = water.fluid;
+        }
         const coopa::maps::Biome biome = biomes_->at(cell, p, water);
         r.biome = static_cast<std::uint8_t>(biome);
         const std::int32_t ground_fine = fine_from_elevation_(water.ground);

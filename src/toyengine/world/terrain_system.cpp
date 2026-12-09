@@ -788,6 +788,16 @@ void TerrainSystem::create_chunk_object_(TerrainComponent& terrain, coopa::scene
     // view whose frustum it touches, and the resident set reaches far past where its shadow
     // could be seen. 0 (the default) imposes no shadow-distance limit: every loaded chunk is in.
     renderer->shadow_max_distance = terrain.shadow_distance;
+    // Near the camera, a terrain whose surface shader displaces in a tessellation stage gets the
+    // triangles to displace (TerrainParams::ChunkTessellation). Every chunk takes the same
+    // settings, so two neighbours always subdivide a shared edge alike.
+    if (terrain.params.chunk_tessellation.enabled) {
+        const auto& ct = terrain.params.chunk_tessellation;
+        renderer->tessellation.enabled      = true;
+        renderer->tessellation.edge_pixels  = ct.edge_pixels;
+        renderer->tessellation.max_factor   = ct.max_factor;
+        renderer->tessellation.max_distance = ct.max_distance;
+    }
     renderer->set_mesh(std::move(handle));
 
     if (chunk.build->collision_mesh) {

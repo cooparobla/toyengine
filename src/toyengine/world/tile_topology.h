@@ -337,8 +337,12 @@ enum class SurfaceBlend : std::uint8_t {
               world directions. Where both edge neighbours differ from `k0` this tile has a
               convex corner there, and pixels outside a quarter circle take the neighbours'
               kind -- the other kind's inner corner, seen from the other side. */
-    Lip   /**< A cap-tier wall piece: `k0` the top kind where the surface faces up past a
+    Lip,  /**< A cap-tier wall piece: `k0` the top kind where the surface faces up past a
               threshold, `k1` the wall kind below it -- a line that follows the round-over. */
+    Corners /**< One triangle of a continuous surface (TileTopRule::Surface): `k0`, `k1`, `k2`
+              are the kinds at its three corners, in vertex order, and the shader blends them
+              by the triangle's barycentric weights -- which the mesher writes one-hot into each
+              vertex's tangent.xyz (encode_surface_corners()). */
 };
 
 /**
@@ -356,6 +360,22 @@ inline float encode_surface_blend(SurfaceBlend type, TileKind k0, TileKind k1, T
         static_cast<std::uint32_t>(k0) | (static_cast<std::uint32_t>(k1) << 4) |
         (static_cast<std::uint32_t>(k2) << 8) | (static_cast<std::uint32_t>(k3) << 12) |
         (static_cast<std::uint32_t>(type) << 16) | (sx > 0 ? 1u << 18 : 0u) | (sy > 0 ? 1u << 19 : 0u);
+    return static_cast<float>(code);
+}
+
+/**
+ * @brief encode_surface_blend() for one triangle of a continuous surface: the kinds at its three
+ *        corners, in the order its vertices are emitted. See SurfaceBlend::Corners.
+ *
+ * @param level_mask Bit i set when corner i stands on levelled ground (TileCell::Level), carried
+ *                   in bits 18-20 -- the direction bits a Corners code has no use for -- so a
+ *                   shader can keep that ground flat. Still inside a float's exact range.
+ */
+inline float encode_surface_corners(TileKind k0, TileKind k1, TileKind k2, std::uint32_t level_mask = 0) {
+    const std::uint32_t code =
+        static_cast<std::uint32_t>(k0) | (static_cast<std::uint32_t>(k1) << 4) |
+        (static_cast<std::uint32_t>(k2) << 8) | (static_cast<std::uint32_t>(k2) << 12) |
+        (static_cast<std::uint32_t>(SurfaceBlend::Corners) << 16) | ((level_mask & 7u) << 18);
     return static_cast<float>(code);
 }
 

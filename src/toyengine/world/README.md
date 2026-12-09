@@ -690,6 +690,22 @@ distance, seamless across lips, corners and chunks, and independent of the engin
 texture mipmapping. Per-kind character is a table in the shader, in `TileKind` order. The atlas
 (`terrain_atlas.png`) is therefore just a palette.
 
+### One continuous surface: `top_rule: surface`
+
+`TerrainParams::TileTopRule::Surface` draws no tile pieces at all. LOD 0 and every `field` level
+are the same height field (`mesh_chunk_surface()`): a corner is the mean of its four columns (the
+highest of them across a cliff, so a diagonal cliff edge does not sawtooth), a level of stride `s`
+samples that one corner function every `s` tiles, and every level keeps a one-vertex-per-tile rim
+so neighbouring chunks share their edge vertices whatever levels they draw. Each triangle carries
+its three corner kinds in one exact code (`encode_surface_corners()`, `SurfaceBlend::Corners`) and
+its barycentric weights one-hot in `tangent.xyz`; a corner's kind is a majority over the tiles
+around it, which straightens the tile raster into the contour it stands for. `TileCell::Level`
+(ground levelled to stand something on) holds a corner at the levelled columns' own height and
+sets bits 18-20 of the code so a shader can keep it flat. `terrain_styled.frag` reads a Corners
+code as its first kind alone; the blend itself is a derived shader's to draw. Optional hardware
+tessellation of the chunks near the camera is `chunk_tessellation:` on the terrain
+(`TerrainParams::ChunkTessellation`), for a surface shader that displaces in a tessellation stage.
+
 ### Cost
 
 On `terrain_demo` a rounded 32×32 chunk averages about 11k triangles and 9k vertices; the voxel set

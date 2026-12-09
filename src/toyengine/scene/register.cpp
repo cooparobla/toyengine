@@ -811,10 +811,23 @@ void register_scene_components(coopa::gfx::core::Device& device,
                 if (rule == "flat")        params.tile_top_rule = Rule::Flat;
                 else if (rule == "tilt")   params.tile_top_rule = Rule::Tilt;
                 else if (rule == "smooth") params.tile_top_rule = Rule::Smooth;
+                else if (rule == "surface") params.tile_top_rule = Rule::Surface;
                 else {
                     std::cout << "[terrain] top_rule '" << rule
-                              << "' is not one of flat|tilt|smooth; keeping flat\n";
+                              << "' is not one of flat|tilt|smooth|surface; keeping flat\n";
                 }
+            }
+            // Hardware tessellation of the chunks near the camera (TerrainParams::
+            // ChunkTessellation). Its own key rather than `tessellation`, which marks a heightmap
+            // terrain to infer_terrain_mode().
+            if (node.contains("chunk_tessellation")) {
+                const auto& t = node.at("chunk_tessellation");
+                auto& ct = params.chunk_tessellation;
+                ct.enabled = true;
+                read(t, "enabled", ct.enabled);
+                read(t, "edge_pixels", ct.edge_pixels);
+                read(t, "max_factor", ct.max_factor);
+                read(t, "max_distance", ct.max_distance);
             }
             if (node.contains("chunk_size")) {
                 params.chunk_size = node.at("chunk_size").get_value<std::int32_t>();

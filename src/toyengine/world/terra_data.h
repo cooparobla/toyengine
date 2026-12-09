@@ -136,6 +136,15 @@ struct TileCell {
          * plane ids it does not recognise.
          */
         Spilled = 1u << 5,
+        /**
+         * @brief This column's ground was levelled to stand something on -- a building's pad.
+         *
+         * Read by the continuous-surface mesher (TileTopRule::Surface), which holds every corner
+         * touching such a column at the level ground's own height instead of averaging it with
+         * the slope beside it, and marks those corners so a shader does not roughen them. Clear
+         * on every world that levels nothing.
+         */
+        Level = 1u << 6,
     };
     static constexpr std::uint16_t k_no_id = 0xFFFFu;
 
@@ -258,6 +267,7 @@ inline TileColumn tile_column(const TileCell& c, float height_step) {
     out.sub = c.steps < 0 ? 0 : static_cast<std::int32_t>(c.ground_sub);
     out.top_kind = c.top_kind();
     out.side_kind = c.side_kind();
+    out.level = c.has(TileCell::Level);
     if (c.wet() && height_step > 0.0f) {
         out.water_level = static_cast<std::int32_t>(std::floor(c.water_level / height_step + 1e-4f));
         out.water = c.water_kind == static_cast<std::uint8_t>(WaterKind::River)   ? k_water_flowing

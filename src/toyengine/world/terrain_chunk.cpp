@@ -488,6 +488,12 @@ void mesh_chunk_styled(const ColumnPad& pad, const TileMeshLibrary& library,
                               const TerrainParams& params, ChunkMeshData& out,
                               int style_override, int native_border) {
     out.clear();
+    // One continuous height field, drawn from the columns alone: no tile piece is stamped, so it
+    // needs no library at all.
+    if (params.tile_top_rule == TerrainParams::TileTopRule::Surface) {
+        mesh_chunk_surface(pad, params, 1, out);
+        return;
+    }
     if (!library.has_styles()) return;
 
     // Asked for it, a boundary is welded by meeting the two tops rather than walling it; see
@@ -1234,6 +1240,266 @@ void mesh_chunk_field(const ColumnPad& pad, const TerrainParams& params, std::in
     }
 }
 
+void mesh_chunk_surface(const ColumnPad& pad, const TerrainParams& params, std::int32_t stride,
+                        ChunkMeshData& out) {
+    out.clear();
+    const std::int32_t n = params.chunk_size;
+    if (n <= 0) return;
+    const std::int32_t s = std::clamp(stride, 1, n);
+    const float ts = params.tile_size;
+    const float fu = params.height_step / static_cast<float>(k_sub_steps);
+
+    for (std::int32_t ly = 0; ly < n; ++ly) {
+        for (std::int32_t lx = 0; lx < n; ++lx) {
+            const std::int32_t fine = pad.at(lx, ly).outer_fine();
+            out.max_steps = std::max(out.max_steps, (fine + k_sub_steps - 1) / k_sub_steps);
+        }
+    }
+
+    // Whether any of the four columns around a corner is levelled ground (TileColumn::level).
+    auto corner_level = [&](std::int32_t cx, std::int32_t cy) {
+        for (std::int32_t dy = -1; dy <= 0; ++dy) {
+            for (std::int32_t dx = -1; dx <= 0; ++dx) {
+                if (pad.at(cx + dx, cy + dy).level) return true;
+            }
+        }
+        return false;
+    };
+    // The corner field. The sum is an integer, so a corner on a chunk edge comes out bit-identical
+    // from both chunks whatever order or orientation each reads its four columns in.
+    //
+    // A corner touching LEVELLED ground takes the mean of the levelled columns alone: a pad is
+    // one height, so its whole footprint -- edges included -- comes out dead flat at the height
+    // whatever stands on it was placed at, and the slope begins outside it rather than under a
+    // wall.
+    //
+    // Over a CLIFF -- more than `height_smooth_cliff_steps` of spread across the corner -- the
+    // corner takes the highest of its four instead of their mean. A mean there depends on how
+    // many of the four are high, which along a cliff running diagonally to the grid alternates
+    // corner by corner and draws the cliff's top edge as a sawtooth; the highest is the same all
+    // the way along it. The same rule `Smooth` applies, for the same reason.
+    //
+    // Every branch is a pure function of the four columns, so still watertight.
+    const std::int64_t cliff_spread =
+        static_cast<std::int64_t>(std::max(1, params.height_smooth_cliff_steps)) * k_sub_steps;
+    auto corner_z = [&](std::int32_t cx, std::int32_t cy) {
+        std::int64_t sum = 0, level_sum = 0;
+        std::int32_t level_count = 0;
+        std::int32_t lo = 0, hi = 0;
+        bool first = true;
+        for (std::int32_t dy = -1; dy <= 0; ++dy) {
+            for (std::int32_t dx = -1; dx <= 0; ++dx) {
+                const TileColumn& c = pad.at(cx + dx, cy + dy);
+                const std::int32_t f = c.outer_fine();
+                sum += f;
+                if (first) { lo = hi = f; first = false; }
+                else       { lo = std::min(lo, f); hi = std::max(hi, f); }
+                if (c.level) { level_sum += f; ++level_count; }
+            }
+        }
+        if (level_count > 0) {
+            return static_cast<float>(static_cast<double>(level_sum) / level_count) * fu;
+        }
+        if (static_cast<std::int64_t>(hi) - lo > cliff_spread) return static_cast<float>(hi) * fu;
+        return static_cast<float>(static_cast<double>(sum) * 0.25) * fu;
+    };
+    // The normal at a corner on the rim (and everywhere at stride 1): a 2x2 difference over the
+    // same four columns corner_z() reads, which needs nothing outside the pad and so agrees across
+    // a chunk boundary -- see mesh_chunk_welded()'s corner_normal() for why it is not a difference
+    // over neighbouring corners.
+    auto rim_normal = [&](std::int32_t cx, std::int32_t cy) {
+        const float h00 = static_cast<float>(pad.at(cx - 1, cy - 1).outer_fine());
+        const float h10 = static_cast<float>(pad.at(cx,     cy - 1).outer_fine());
+        const float h01 = static_cast<float>(pad.at(cx - 1, cy    ).outer_fine());
+        const float h11 = static_cast<float>(pad.at(cx,     cy    ).outer_fine());
+        const float dzdx = ((h10 + h11) - (h00 + h01)) * 0.5f * fu / ts;
+        const float dzdy = ((h01 + h11) - (h00 + h10)) * 0.5f * fu / ts;
+        return glm::normalize(glm::vec3(-dzdx, -dzdy, 1.0f));
+    };
+    // An interior corner of a coarse level: the gradient of the corner field over half a cell
+    // either way, so the shading describes the shape this level actually draws rather than the
+    // one-tile ripple a point sample would alias into.
+    const std::int32_t half = std::max(1, s / 2);
+    auto interior_normal = [&](std::int32_t cx, std::int32_t cy) {
+        const std::int32_t x0 = std::max(0, cx - half), x1 = std::min(n, cx + half);
+        const std::int32_t y0 = std::max(0, cy - half), y1 = std::min(n, cy + half);
+        const float dzdx = (corner_z(x1, cy) - corner_z(x0, cy)) / (static_cast<float>(x1 - x0) * ts);
+        const float dzdy = (corner_z(cx, y1) - corner_z(cx, y0)) / (static_cast<float>(y1 - y0) * ts);
+        return glm::normalize(glm::vec3(-dzdx, -dzdy, 1.0f));
+    };
+    // The kind a corner shows. Over open ground, the commonest outer top among the tiles in a
+    // window around it -- a box blur and a threshold, which is what straightens the tile raster's
+    // staircase into the contour it stands for, so a boundary between two kinds runs smoothly
+    // instead of tracing every tile. Ties go to the higher kind.
+    //
+    // A road is a LINE a tile or two wide, which a majority over a wide window erases, so it is
+    // decided first and on its own, narrower window: road where it covers a quarter of it (half of
+    // a 2x2 one).
+    //
+    // Both are pure functions of the columns in the window, so a corner on the chunk's EDGE has
+    // to use a window both chunks hold: the pad reaches one tile across the edge but the whole
+    // way along it, so an edge corner votes over a strip `2r` tiles along the edge and two
+    // across. A chunk's four corners are shared with chunks that see them on other edges, and
+    // take the 2x2 alone.
+    auto vote = [&](std::int32_t xa, std::int32_t xb, std::int32_t ya, std::int32_t yb,
+                    std::int32_t rxa, std::int32_t rxb, std::int32_t rya, std::int32_t ryb) {
+        xa = std::max(-1, xa); ya = std::max(-1, ya); xb = std::min(n, xb); yb = std::min(n, yb);
+        rxa = std::max(-1, rxa); rya = std::max(-1, rya); rxb = std::min(n, rxb); ryb = std::min(n, ryb);
+        std::int32_t roads = 0, seen = 0;
+        for (std::int32_t y = rya; y <= ryb; ++y) {
+            for (std::int32_t x = rxa; x <= rxb; ++x) {
+                roads += pad.at(x, y).outer_top_kind() == TileKind::Road ? 1 : 0;
+                ++seen;
+            }
+        }
+        if (roads * (seen <= 4 ? 2 : 4) >= seen) return TileKind::Road;
+        std::array<std::uint16_t, k_tile_kind_count> votes{};
+        for (std::int32_t y = ya; y <= yb; ++y) {
+            for (std::int32_t x = xa; x <= xb; ++x) {
+                const TileKind k = pad.at(x, y).outer_top_kind();
+                if (k != TileKind::Road) ++votes[static_cast<std::size_t>(k)];
+            }
+        }
+        std::size_t winner = 0;
+        for (std::size_t k = 1; k < votes.size(); ++k) {
+            if (votes[k] >= votes[winner]) winner = k;
+        }
+        return static_cast<TileKind>(winner);
+    };
+    auto corner_kind = [&](std::int32_t cx, std::int32_t cy, std::int32_t r) {
+        const std::int32_t rr = std::min<std::int32_t>(r, 2);
+        const bool on_x = cx == 0 || cx == n, on_y = cy == 0 || cy == n;
+        if (on_x && on_y) return vote(cx - 1, cx, cy - 1, cy, cx - 1, cx, cy - 1, cy);
+        if (on_y) return vote(cx - r, cx + r - 1, cy - 1, cy, cx - rr, cx + rr - 1, cy - 1, cy);
+        if (on_x) return vote(cx - 1, cx, cy - r, cy + r - 1, cx - 1, cx, cy - rr, cy + rr - 1);
+        return vote(cx - r, cx + r - 1, cy - r, cy + r - 1, cx - rr, cx + rr - 1, cy - rr, cy + rr - 1);
+    };
+    // Tiles either side of an interior corner its kind is voted over: two, or half a cell on a
+    // coarse level, whichever is wider.
+    const std::int32_t blur = std::max<std::int32_t>(2, half);
+
+    struct Corner {
+        glm::vec3 p{0.0f};
+        glm::vec3 nrm{0.0f, 0.0f, 1.0f};
+        TileKind  kind = TileKind::Grass;
+        bool      level = false;
+        bool      made = false;
+    };
+    const std::size_t side = static_cast<std::size_t>(n) + 1;
+    std::vector<Corner> cache(side * side);
+    auto corner = [&](std::int32_t cx, std::int32_t cy) -> const Corner& {
+        Corner& c = cache[static_cast<std::size_t>(cy) * side + static_cast<std::size_t>(cx)];
+        if (!c.made) {
+            const bool edge = cx == 0 || cy == 0 || cx == n || cy == n;
+            const bool rim  = s == 1 || edge;
+            c.level = corner_level(cx, cy);
+            c.p    = glm::vec3(static_cast<float>(cx) * ts, static_cast<float>(cy) * ts, corner_z(cx, cy));
+            // Level ground faces straight up, and a vertex on its edge does too: the pad is flat
+            // right to its rim, so shading it as the slope beyond would light it as one.
+            c.nrm  = c.level ? glm::vec3(0.0f, 0.0f, 1.0f)
+                             : (rim ? rim_normal(cx, cy) : interior_normal(cx, cy));
+            c.kind = corner_kind(cx, cy, blur);
+            c.made = true;
+        }
+        return c;
+    };
+
+    auto emit_tri = [&](const Corner& a, const Corner& b, const Corner& c) {
+        if (glm::length(glm::cross(b.p - a.p, c.p - a.p)) < 1e-12f) return;
+        const std::uint32_t level = (a.level ? 1u : 0u) | (b.level ? 2u : 0u) | (c.level ? 4u : 0u);
+        const float code = encode_surface_corners(a.kind, b.kind, c.kind, level);
+        const std::uint32_t base = static_cast<std::uint32_t>(out.vertices.size());
+        const Corner* v3[3] = {&a, &b, &c};
+        for (int i = 0; i < 3; ++i) {
+            coopa::gfx::engine::data::Vertex v;
+            v.position = v3[i]->p;
+            v.normal   = v3[i]->nrm;
+            v.uv       = glm::vec2(code, 0.0f);
+            v.tangent  = glm::vec4(i == 0 ? 1.0f : 0.0f, i == 1 ? 1.0f : 0.0f, i == 2 ? 1.0f : 0.0f, 1.0f);
+            out.vertices.push_back(v);
+        }
+        for (const std::uint32_t i : {0u, 1u, 2u}) out.indices.push_back(base + i);
+    };
+    // Corners in the order (x0,y0) (x1,y0) (x1,y1) (x0,y1), so the quad faces up.
+    auto emit_quad = [&](std::int32_t x0, std::int32_t y0, std::int32_t x1, std::int32_t y1) {
+        const Corner& a = corner(x0, y0);
+        const Corner& b = corner(x1, y0);
+        const Corner& c = corner(x1, y1);
+        const Corner& d = corner(x0, y1);
+        emit_tri(a, b, c);
+        emit_tri(a, c, d);
+    };
+
+    if (s == 1) {
+        out.vertices.reserve(static_cast<std::size_t>(n) * static_cast<std::size_t>(n) * 6);
+        out.indices.reserve(static_cast<std::size_t>(n) * static_cast<std::size_t>(n) * 6);
+        for (std::int32_t y = 0; y < n; ++y) {
+            for (std::int32_t x = 0; x < n; ++x) emit_quad(x, y, x + 1, y + 1);
+        }
+        return;
+    }
+
+    // The interior: grid lines every `s` tiles, plus one a single tile in from each rim. That
+    // first line is what keeps the zipped ring between rim and interior ONE tile wide -- the ring
+    // fans many rim corners into few interior ones, and a fan a whole stride deep draws every
+    // kind boundary that crosses it as a row of long teeth.
+    std::vector<std::int32_t> lines;
+    if (n > 2) lines.push_back(1);
+    for (std::int32_t g = s; g <= n - s; g += s) {
+        if (g > 1 && g < n - 1) lines.push_back(g);
+    }
+    if (n > 2) lines.push_back(n - 1);
+    for (std::size_t j = 0; j + 1 < lines.size(); ++j) {
+        for (std::size_t i = 0; i + 1 < lines.size(); ++i) {
+            emit_quad(lines[i], lines[j], lines[i + 1], lines[j + 1]);
+        }
+    }
+
+    // The rim: every tile corner of the chunk's edge, counter-clockwise from (0, 0).
+    std::vector<glm::ivec2> outer;
+    outer.reserve(static_cast<std::size_t>(4 * n));
+    for (std::int32_t x = 0; x < n; ++x) outer.push_back({x, 0});
+    for (std::int32_t y = 0; y < n; ++y) outer.push_back({n, y});
+    for (std::int32_t x = n; x > 0; --x) outer.push_back({x, n});
+    for (std::int32_t y = n; y > 0; --y) outer.push_back({0, y});
+
+    // The interior's boundary, counter-clockwise from its own low corner -- or one point, when
+    // the stride leaves no interior cell at all.
+    std::vector<glm::ivec2> inner;
+    if (lines.size() < 2) {
+        const std::int32_t c = lines.empty() ? n / 2 : lines.front();
+        inner.push_back({c, c});
+    } else {
+        const std::int32_t lo = lines.front(), hi = lines.back();
+        for (std::size_t i = 0; i + 1 < lines.size(); ++i) inner.push_back({lines[i], lo});
+        for (std::size_t i = 0; i + 1 < lines.size(); ++i) inner.push_back({hi, lines[i]});
+        for (std::size_t i = lines.size() - 1; i > 0; --i) inner.push_back({lines[i], hi});
+        for (std::size_t i = lines.size() - 1; i > 0; --i) inner.push_back({lo, lines[i]});
+    }
+
+    const std::size_t no = outer.size(), ni = inner.size();
+    auto at = [&](const glm::ivec2& c) -> const Corner& { return corner(c.x, c.y); };
+    if (ni == 1) {
+        for (std::size_t i = 0; i < no; ++i) emit_tri(at(outer[i]), at(outer[(i + 1) % no]), at(inner[0]));
+        return;
+    }
+    // Zip the two loops by how far round each one a vertex sits. Both are squares about the same
+    // centre and start at their own low corner, so the fractions line the corners up and every
+    // triangle spans the ring rather than running along it.
+    std::size_t i = 0, j = 0;
+    while (i < no || j < ni) {
+        const double t_outer = static_cast<double>(i + 1) / static_cast<double>(no);
+        const double t_inner = static_cast<double>(j + 1) / static_cast<double>(ni);
+        if (j >= ni || (i < no && t_outer <= t_inner)) {
+            emit_tri(at(outer[i]), at(outer[(i + 1) % no]), at(inner[j % ni]));
+            ++i;
+        } else {
+            emit_tri(at(outer[i % no]), at(inner[(j + 1) % ni]), at(inner[j]));
+            ++j;
+        }
+    }
+}
+
 namespace {
 
 /// Clearance, in tile steps, between a water skirt's outer lip and the ground above it. A tile
@@ -1606,10 +1872,14 @@ std::vector<coopa::gfx::engine::data::MeshLod> build_chunk_lods(const TerrainPar
             if (!field && shaper != nullptr && !shaper->allows_style_lods()) continue;
             ChunkMeshData level_mesh;
             if (field) {
-                mesh_chunk_field(pad, params, lod.field_stride, lod.native_border, level_mesh);
-                // Before the shaping: in grid space the shared corners are exact grid values,
-                // and the shaper carries the smoothed normals onto the world like any others.
-                if (lod.smooth) smooth_field_normals(level_mesh);
+                if (params.tile_top_rule == TerrainParams::TileTopRule::Surface) {
+                    mesh_chunk_surface(pad, params, lod.field_stride, level_mesh);
+                } else {
+                    mesh_chunk_field(pad, params, lod.field_stride, lod.native_border, level_mesh);
+                    // Before the shaping: in grid space the shared corners are exact grid values,
+                    // and the shaper carries the smoothed normals onto the world like any others.
+                    if (lod.smooth) smooth_field_normals(level_mesh);
+                }
                 if (shaper != nullptr) {
                     // Positions and normals only: a level carries no water of its own.
                     ChunkWaterData none_still, none_flowing;
@@ -1687,7 +1957,9 @@ void ChunkBuildJob::run() {
     //                           editing one key.
     //   not square-edged        sub-steps need pieces with no profile depth at the tile
     //                           boundary (TileMeshLibrary::sides_are_square()).
-    if (params.height_fine <= 1 || !library->sides_are_square()) {
+    //   A `Surface` world stamps no pieces, so only the first applies to it.
+    const bool surface = params.tile_top_rule == TerrainParams::TileTopRule::Surface;
+    if (params.height_fine <= 1 || (!surface && !library->sides_are_square())) {
         for (std::int32_t ly = -1; ly <= params.chunk_size; ++ly) {
             for (std::int32_t lx = -1; lx <= params.chunk_size; ++lx) pad.at(lx, ly).sub = 0;
         }
@@ -1713,10 +1985,14 @@ void ChunkBuildJob::run() {
     const TerrainParams::ChunkLod* coarse = want_coarse ? first_field_lod(params) : nullptr;
     int skip_field_levels = 0;
     if (coarse != nullptr) {
-        mesh_chunk_field(pad, params, coarse->field_stride, coarse->native_border, mesh);
-        // Before the shaping, as build_chunk_lods() does it: in grid space the shared corners
-        // are exact grid values, and the shaper carries the smoothed normals onto the world.
-        if (coarse->smooth) smooth_field_normals(mesh);
+        if (params.tile_top_rule == TerrainParams::TileTopRule::Surface) {
+            mesh_chunk_surface(pad, params, coarse->field_stride, mesh);
+        } else {
+            mesh_chunk_field(pad, params, coarse->field_stride, coarse->native_border, mesh);
+            // Before the shaping, as build_chunk_lods() does it: in grid space the shared corners
+            // are exact grid values, and the shaper carries the smoothed normals onto the world.
+            if (coarse->smooth) smooth_field_normals(mesh);
+        }
         skip_field_levels = 1;
     } else {
         mesh_chunk_styled(pad, *library, params, mesh);

@@ -103,6 +103,7 @@ ToyRenderPipeline::MeshGather ToyRenderPipeline::gather_meshes_(uint32_t frame_s
     out.valid.assign(n, 0);
     out.lod.assign(n, 0);
     out.ext.assign(n, glm::uvec4(0u));
+    out.shadow_tess.assign(n, glm::uvec2(0u));
     out.instance_idx.assign(n, InstanceStream::kInvalidIndex);
     out.xray_role.assign(n, static_cast<uint8_t>(toy::scene::XrayRole::None));
     out.shadow_cutoff.assign(n, 0.0f);
@@ -300,8 +301,9 @@ ToyRenderPipeline::MeshGather ToyRenderPipeline::gather_meshes_(uint32_t frame_s
         k.shadow.alpha_cutoff = shadow_cut;
         out.ext[i]            = surface_ext_(*mr, m);
         k.camera.ext          = out.ext[i];
-        k.shadow.tess_a       = out.ext[i].x;
-        k.shadow.tess_b       = out.ext[i].y;
+        if (mr->effective_tessellation().shadows) out.shadow_tess[i] = glm::uvec2(out.ext[i].x, out.ext[i].y);
+        k.shadow.tess_a       = out.shadow_tess[i].x;
+        k.shadow.tess_b       = out.shadow_tess[i].y;
         // The x-ray role is NOT part of the batch key: the mask pass draws its own filtered
         // list one object at a time, so two objects differing only in role still batch
         // together for the G-buffer, which is where it would have cost something.
@@ -342,7 +344,7 @@ ToyRenderPipeline::MeshGather ToyRenderPipeline::gather_meshes_(uint32_t frame_s
         if (mr->get_mesh()->is_dynamic()) return false;
         const auto it = still_frames_.find(mr);
         if (it == still_frames_.end() || it->second < kStaticCasterFrames) return false;
-        if (out.ext[i].x != 0u) return false;
+        if (out.shadow_tess[i].x != 0u) return false;
         return animated_shadow_shaders_.count(out.material(i).shader) == 0;
     };
     // FNV-1a over raw bytes, for the static-content hashes.

@@ -394,6 +394,8 @@ std::map<std::string, ComponentSchema>& schema_table_() {
             with_tip(f_float("tess_edge_pixels", 6.0f, 0.1f, 0.5f, 256.0f), "Tessellation: target edge length on screen (px); smaller = denser"),
             with_tip(f_float("tess_max_factor", 16.0f, 0.1f, 1.0f, 64.0f), "Tessellation: most splits per edge"),
             with_tip(f_float("tess_max_distance", 60.0f, 0.5f, 0.0f, 10000.0f), "Tessellation: beyond this (m) the mesh is drawn as authored"),
+            with_tip(f_bool("tess_shadows", true), "Tessellation: subdivide in the shadow passes too. Off, the shadow is cast by the "
+                                                   "mesh as authored -- cheaper, and cacheable as a static caster"),
         }});
         add({"Camera", "Rendering", {
             f_bool("main", true, true),

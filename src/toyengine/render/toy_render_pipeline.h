@@ -780,6 +780,10 @@ private:
         /// Per item: the surface push extension -- x/y packed tessellation params (0: drawn
         /// untessellated), z flags (bit 0: no snow cover). See GBufferPipeline::PushConstants.
         std::vector<glm::uvec4>  ext;
+        /// Per item: the packed tessellation params the SHADOW views draw with -- `ext`'s x/y,
+        /// or zero for a renderer that tessellates for the camera only
+        /// (`MeshRenderer::Tessellation::shadows`).
+        std::vector<glm::uvec2>  shadow_tess;
         /// Per item: the alpha cutoff the SHADOW views push, which is NOT always the material's
         /// own. A ViewBlockerFade wall with keep_shadow (the default) erodes for the camera
         /// while still casting its solid shadow, so its shadow draws pass 0 here -- the wall is
@@ -1503,7 +1507,7 @@ private:
         for (const MeshBatch& b : batches) {
             const auto* mr = meshes.renderers[b.item];
             const auto& m  = meshes.material(b.item);
-            const bool tess = meshes.ext[b.item].x != 0u;
+            const bool tess = meshes.shadow_tess[b.item].x != 0u;
             if (!last_shader || m.shader != *last_shader || m.cull_backfaces != last_cull || tess != last_tess) {
                 bind(m.shader, m.cull_backfaces, tess);
                 last_shader = &m.shader;
@@ -1513,8 +1517,8 @@ private:
                 // Set 1: the surface world (a displacement hook / the tessellation view reads it).
                 cmd.bind_descriptor_set(surface_world_->set(current_frame_slot_()), 1);
             }
-            pc.tess_a = meshes.ext[b.item].x;
-            pc.tess_b = meshes.ext[b.item].y;
+            pc.tess_a = meshes.shadow_tess[b.item].x;
+            pc.tess_b = meshes.shadow_tess[b.item].y;
             // CUTOUT (AlphaMode::Mask): the mask texture punches through the shadow too, via
             // the same set/cutoff shadow_depth.frag tests against. Read from the gather rather
             // than the material, because the two can disagree on purpose -- see

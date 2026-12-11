@@ -77,11 +77,36 @@ void bake_flow(const std::vector<glm::vec3>& positions, const std::vector<glm::v
     out_turbulence.assign(n, 0.0f);
     if (n == 0) return;
 
+    if (params.current_from_uv && uvs.size() == n) {
+        // Laid into each vertex's own surface: the component along the vertex normal comes out.
+        std::vector<glm::vec3> normal(n, glm::vec3(0.0f));
+        for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
+            const uint32_t ia = indices[t], ib = indices[t + 1], ic = indices[t + 2];
+            glm::vec3 cr = glm::cross(positions[ib] - positions[ia], positions[ic] - positions[ia]);
+            if (cr.z < 0.0f) cr = -cr;
+            for (uint32_t i : {ia, ib, ic}) normal[i] += cr;
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            glm::vec3 f(uvs[i].x * params.speed, uvs[i].y * params.speed, 0.0f);
+            const float nl = glm::length(normal[i]);
+            if (nl > 1e-10f) {
+                const glm::vec3 nrm = normal[i] / nl;
+                const float speed = glm::length(f);
+                f -= nrm * glm::dot(f, nrm);
+                const float fl = glm::length(f);
+                if (fl > 1e-6f) f *= speed / fl;
+            }
+            out_flow[i] = f;
+            // White water where it runs fast.
+            out_turbulence[i] = glm::clamp((glm::length(f) - 2.2f) / 2.5f, 0.0f, 1.0f);
+        }
+    }
+
     // Global UV orientation: a river whose `u` was authored running UPHILL is flipped as a
     // whole (decided by the slope-weighted vote of every triangle), rather than per triangle,
     // which would tear the fallback direction apart wherever the slope vanishes.
     float uv_sign = 1.0f;
-    if (!uvs.empty()) {
+    if (!uvs.empty() && !params.current_from_uv) {
         float vote = 0.0f;
         for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
             uint32_t ia = indices[t], ib = indices[t + 1], ic = indices[t + 2];
@@ -94,7 +119,7 @@ void bake_flow(const std::vector<glm::vec3>& positions, const std::vector<glm::v
 
     std::vector<float> weight(n, 0.0f);
     std::vector<float> slope_turb(n, 0.0f);
-    for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
+    for (std::size_t t = 0; t + 2 < indices.size() && !params.current_from_uv; t += 3) {
         uint32_t ia = indices[t], ib = indices[t + 1], ic = indices[t + 2];
         const glm::vec3& a = positions[ia];
         const glm::vec3& b = positions[ib];

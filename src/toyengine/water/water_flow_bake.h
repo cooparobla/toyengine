@@ -42,6 +42,12 @@ struct FlowBakeParams {
     float obstacle_radius = 1.5f;   ///< Look-ahead distance for obstacle deflection (m).
     float wake_length     = 4.0f;   ///< Look-behind distance for obstacle wakes (m).
     int   smooth_passes   = 2;
+    /// The caller supplies the current: each vertex's UV is its surface current along the
+    /// positions' own X and Y (m/s, before `speed`), and nothing is derived from the mesh's
+    /// slope. For a surface whose course is known better than its triangles can say -- one whose
+    /// frame's Z is not the way water falls along its whole length. Obstacles and smoothing
+    /// still apply.
+    bool  current_from_uv = false;
 };
 
 /** @brief A hit reported by the bake's obstacle ray callback. */

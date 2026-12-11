@@ -546,6 +546,7 @@ void WaterSystem::bake_(coopa::scene::Scene& scene, WaterBody& body, const glm::
         fp.speed           = body.flow_speed * creep;
         fp.min_speed       = body.flow_min_speed * creep;
         fp.slope_gain      = body.flow_slope_gain;
+        fp.current_from_uv = body.current_from_uv && !body.geometry_indices.empty();
         fp.obstacle_radius = body.obstacle_radius;
         fp.wake_length     = body.wake_length;
         FlowRayFn ray;

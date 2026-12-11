@@ -97,6 +97,10 @@ public:
     float flow_speed      = 1.0f;
     float flow_min_speed  = 0.6f;
     float flow_slope_gain = 4.0f;
+    /// Flowing mode, for geometry built by code: each vertex's UV is its surface current along
+    /// the geometry's own X and Y (m/s, before `flow_speed`) instead of the current being
+    /// derived from the mesh's slope (FlowBakeParams::current_from_uv).
+    bool  current_from_uv = false;
     float obstacle_radius = 1.5f;
     float wake_length     = 4.0f;
 

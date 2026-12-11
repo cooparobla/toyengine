@@ -480,6 +480,10 @@ public:
         float edge_pixels  = 6.0f;    ///< Target edge length in render pixels (smaller = denser).
         float max_factor   = 16.0f;   ///< Cap on subdivisions per edge (the hardware allows 64).
         float max_distance = 60.0f;   ///< Beyond this the mesh draws as authored (factor 1).
+        /// Whether the shadow passes tessellate it too. Off, it casts as authored: its shadow
+        /// ignores the displaced relief, costs one untessellated draw, and -- its depth no
+        /// longer depending on the camera -- may be held in the static shadow caches.
+        bool  shadows      = true;
     } tessellation;
 
     /// Runtime-only tessellation a system imposes (e.g. the water quality tier on water tiles);

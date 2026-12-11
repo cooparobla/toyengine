@@ -38,7 +38,7 @@ void apply_component_sections(std::map<std::string, ComponentSchema>& table) {
         sec("Tessellation", "Proportional").toggle("tessellation")
             .says("Subdivide the mesh on the GPU near the camera, so the material's displacement map and surface "
                   "shader have vertices to move.")
-            .keys({"tess_edge_pixels", "tess_max_factor", "tess_max_distance"}).closed().done(),
+            .keys({"tess_edge_pixels", "tess_max_factor", "tess_max_distance", "tess_shadows"}).closed().done(),
         sec("Rendering", "Render").keys({"affects_reflection_probes"}).closed().done(),
     });
 

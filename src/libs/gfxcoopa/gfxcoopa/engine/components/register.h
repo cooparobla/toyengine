@@ -384,8 +384,8 @@ inline void register_render_components(core::Device& device,
             if (node.contains("shadow_max_distance"))
                 mr->shadow_max_distance = node.at("shadow_max_distance").get_value<float>();
             // `tessellation: true` with flat `tess_edge_pixels` / `tess_max_factor` /
-            // `tess_max_distance` (the editor's spelling), or one block
-            // `tessellation: {enabled, edge_pixels, max_factor, max_distance}`.
+            // `tess_max_distance` / `tess_shadows` (the editor's spelling), or one block
+            // `tessellation: {enabled, edge_pixels, max_factor, max_distance, shadows}`.
             {
                 auto num = [](const fkyaml::node& n, float def) {
                     if (n.is_float_number()) return static_cast<float>(n.get_value<double>());
@@ -402,11 +402,13 @@ inline void register_render_components(core::Device& device,
                         if (t.contains("edge_pixels"))  tess.edge_pixels  = num(t.at("edge_pixels"), tess.edge_pixels);
                         if (t.contains("max_factor"))   tess.max_factor   = num(t.at("max_factor"), tess.max_factor);
                         if (t.contains("max_distance")) tess.max_distance = num(t.at("max_distance"), tess.max_distance);
+                        if (t.contains("shadows") && t.at("shadows").is_boolean()) tess.shadows = t.at("shadows").get_value<bool>();
                     }
                 }
                 if (node.contains("tess_edge_pixels"))  tess.edge_pixels  = num(node.at("tess_edge_pixels"), tess.edge_pixels);
                 if (node.contains("tess_max_factor"))   tess.max_factor   = num(node.at("tess_max_factor"), tess.max_factor);
                 if (node.contains("tess_max_distance")) tess.max_distance = num(node.at("tess_max_distance"), tess.max_distance);
+                if (node.contains("tess_shadows") && node.at("tess_shadows").is_boolean()) tess.shadows = node.at("tess_shadows").get_value<bool>();
             }
 
             if (!mesh_path_key.empty()) {

@@ -173,8 +173,11 @@ vec4 sky_moon_disc(vec3 dir, vec4 moon, vec3 tint, float radiance, vec4 lit, vec
 // One seeded field over the whole celestial sphere: point stars in three magnitude layers, their
 // density clustered and lifted along a galactic band that carries its own diffuse glow, dust
 // lanes and nebulae, with a sparse scattering of far galaxies behind everything.
-// lights.sky_backdrop orients and varies it: xyz is the band's pole (the sun directions' frame),
-// w the variation seed; an xyz of zero keeps a built-in orientation.
+// lights.sky_backdrop orients and varies it: xyz is the band's pole in WORLD space, w the
+// variation seed; an xyz of zero keeps a built-in orientation. The field is fixed to the world:
+// sky_star_field() turns the view ray it is given out of the sun directions' frame by
+// lights.sky_star_frame before reading anything, so the stars hold still wherever the camera
+// stands and whichever way its up points.
 
 // Octave offsets stay small on purpose: the whole backdrop keeps its noise domains within a few
 // hundred units, because fract-based hashing visibly quantises on the GPU once inputs reach the
@@ -280,6 +283,8 @@ vec3 sky_backdrop_glow(vec3 dir, vec3 pole, float band, vec3 so) {
 // The whole backdrop at `dir`: three star layers over clustered density, the band's glow, the
 // galaxies. Dimensionless linear radiance; callers scale it by star visibility and the air.
 vec3 sky_star_field(vec3 dir, float t) {
+    vec4 q = lights.sky_star_frame;
+    dir = normalize(dir + 2.0 * cross(q.xyz, cross(q.xyz, dir) + q.w * dir));
     vec3 pole = lights.sky_backdrop.xyz;
     pole = dot(pole, pole) < 0.25 ? vec3(0.853, 0.201, 0.482) : normalize(pole);
     // The seed becomes a small lattice offset: wrapped to +-12 cells so every noise domain stays

@@ -141,8 +141,12 @@ void ToyRenderPipeline::update_lights_(coopa::scene::Scene& scene) {
         const bool moonlight_live = glm::length(st.moonlight_to) > 0.5f;
         ubo.sky_moonlight = glm::vec4(st.moonlight_to, moonlight_live ? 1.0f : 0.0f);
         ubo.sky_moonlight_tint = glm::vec4(st.moonlight_tint, 0.0f);
-        ubo.sky_backdrop =
-            glm::vec4(world_frame_ ? frame * st.backdrop_to : st.backdrop_to, st.backdrop_seed);
+        // The star backdrop is fixed to the world: its pole stays in world space, and the shader
+        // turns its view ray back out of the sky's frame by the inverse of `frame`.
+        ubo.sky_backdrop = glm::vec4(st.backdrop_to, st.backdrop_seed);
+        const glm::quat to_world = world_frame_ ? glm::conjugate(glm::quat_cast(frame))
+                                                : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        ubo.sky_star_frame = glm::vec4(to_world.x, to_world.y, to_world.z, to_world.w);
     };
 
     if (config_.sky_model == "space" && sky_state_.active) {

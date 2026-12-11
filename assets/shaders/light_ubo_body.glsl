@@ -144,7 +144,7 @@ layout(set = 1, binding = 0) uniform LightUBO {
     vec4 sky_moonlight;      // xyz = WORLD-space unit dir TO the brightest moon (night ground
                              // light), w = 1 live / 0 anti-solar fallback
     vec4 sky_moonlight_tint; // rgb = the night-side moonlight's tint
-    vec4 sky_backdrop;       // xyz = the star backdrop's galactic-band pole (sky_sun's frame),
+    vec4 sky_backdrop;       // xyz = the star backdrop's galactic-band pole (WORLD space),
                              // w = its variation seed; xyz = 0 keeps the built-in orientation
     vec4 sky_moon_atmo[8];   // moon i's limb shell: rgb = scatter tint, w = thickness as a
                              // fraction of the disc's radius; w = 0 draws no shell
@@ -167,6 +167,11 @@ layout(set = 1, binding = 0) uniform LightUBO {
     vec4 sky_reflected_info;      // x = live count; y, z, w reserved
     vec4 sky_reflected_dirs[4];   // xyz = WORLD-space unit dir TO reflector i
     vec4 sky_reflected_colors[4]; // rgb = its reflected light here, already tinted
+
+    // The star backdrop's frame -- appended per light_data.h's append-only rule. A unit
+    // quaternion (xyz, w) taking a direction from sky_sun's frame back to WORLD space, where the
+    // stars are fixed. Identity on a flat +Z-up world.
+    vec4 sky_star_frame;
 } lights;
 
 /**

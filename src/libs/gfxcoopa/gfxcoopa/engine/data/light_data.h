@@ -422,6 +422,14 @@ struct alignas(16) LightUBO {
                                         w reserved. */
     glm::vec4 sky_reflected_colors[MAX_SKY_REFLECTED] = {}; /**< rgb = its reflected light at the
                                         shaded world, already tinted; w reserved. */
+
+    // --- The star backdrop's frame (appended last per the append-only rule) ---
+    // The sky shaders receive their view ray in the frame sky_sun is in, which on a world whose
+    // up is not +Z turns with the camera's position. The star backdrop is fixed to the WORLD
+    // instead, so it is evaluated on the ray turned back by this.
+    glm::vec4 sky_star_frame = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f); /**< A unit quaternion (xyz, w)
+                                        taking a direction from sky_sun's frame to WORLD space.
+                                        Identity (the default) on a flat +Z-up world. */
 };
 
 // Pins the offset of sky_zenith -- where a shader LightUBO prefix with no spot support
@@ -475,6 +483,9 @@ static_assert(offsetof(LightUBO, sky_moon_atmo) ==
 static_assert(offsetof(LightUBO, sky_reflected_info) ==
                   offsetof(LightUBO, world_frame) + sizeof(glm::vec4),
     "LightUBO's reflected-light block must immediately follow world_frame (append-only rule).");
+static_assert(offsetof(LightUBO, sky_star_frame) ==
+                  offsetof(LightUBO, sky_reflected_colors) + sizeof(glm::vec4) * MAX_SKY_REFLECTED,
+    "LightUBO::sky_star_frame must immediately follow sky_reflected_colors (append-only rule).");
 static_assert(offsetof(LightUBO, sky_reflected_colors) ==
                   offsetof(LightUBO, sky_reflected_info) +
                       sizeof(glm::vec4) * (1 + MAX_SKY_REFLECTED),

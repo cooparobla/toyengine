@@ -14,6 +14,7 @@
  * | | |
  * |---|---|
  * | prototype resolution | once per prototype, lazily -- see `resolve_prototype()` |
+ * | impostors | baked once per distinct prototype that sets `impostor_start`, from its own meshes and material colours (impostor.h), uploaded as two textures and drawn on a shared quad |
  * | the chunk cache | `InstanceRenderCache`, streamed around the camera |
  * | render batches | appended to the frame's mesh batches by `collect_render()` |
  * | colliders | one runtime child object per collidable instance within `collision_radius` |
@@ -35,8 +36,11 @@
 
 #include <glm/glm.hpp>
 
+#include <coopa/asset/asset_handle.h>
 #include <coopa/asset/asset_manager.h>
 #include <coopa/scene/scene_system.h>
+#include <gfxcoopa/engine/data/mesh.h>
+#include <gfxcoopa/engine/data/texture.h>
 
 #include <toyengine/instance/instance_cache.h>
 #include <toyengine/instance/instance_painter.h>
@@ -59,6 +63,23 @@ public:
     explicit InstancePainterSystem(coopa::asset::AssetManager* assets) : assets_(assets) {}
 
     const char* system_name() const override { return "InstancePainter"; }
+
+    /**
+     * @brief Hands the system what it uploads impostor atlases with.
+     *
+     * Without it -- a scene updated with no renderer behind it -- no impostor is baked and a
+     * prototype that sets `impostor_start` is drawn as its meshes at every distance.
+     *
+     * @param device    The logical device.
+     * @param allocator The allocator textures and meshes are made from.
+     * @param cmd_pool  The pool the one-shot texture uploads are recorded in.
+     */
+    void set_gpu(coopa::gfx::core::Device& device, coopa::gfx::memory::Allocator& allocator,
+                 coopa::gfx::command::CommandPool& cmd_pool) {
+        device_ = &device;
+        allocator_ = &allocator;
+        cmd_pool_ = &cmd_pool;
+    }
 
     /** @brief Instances must appear as they are painted, so this runs while editing too. */
     bool runs_in_edit_mode() const override { return true; }
@@ -100,7 +121,10 @@ public:
      * The matrices the batches point at belong to the chunk cache, which only `execute()`
      * rewrites, so they stay valid until the next frame's update.
      *
-     * @param camera Where thinning and culling are measured from.
+     * A chunk whose nearest instance bound is past a prototype's `impostor_start` hands over
+     * that prototype's impostor batch in place of its mesh-part batches (`impostor_wanted()`).
+     *
+     * @param camera Where thinning, the impostor swap and culling are measured from.
      * @param cull   Returns whether a world-space AABB is worth drawing (the frustum test).
      *               The third argument is whether this batch casts shadows, so the caller can
      *               widen the test for a caster that may be off screen but still shadowing
@@ -154,7 +178,35 @@ private:
     coopa::scene::SceneObject* build_collision_chunk_(InstancePainter& painter, ChunkCoord coord);
     void log_once_(const std::string& line);
 
+    /**
+     * @struct BakedImpostor
+     * @brief One baked impostor on the GPU, shared by every prototype made of the same parts.
+     */
+    struct BakedImpostor {
+        coopa::asset::AssetHandle<coopa::gfx::engine::data::Texture> albedo;
+        coopa::asset::AssetHandle<coopa::gfx::engine::data::Texture> normals;
+        glm::vec4 params{0.0f};      ///< The `impostor` shader's: half width, height, pivot, views.
+        glm::vec3 emissive{0.0f};
+        float roughness = 0.9f;
+        bool usable = false;         ///< False when a part's mesh file could not be read.
+    };
+
+    /**
+     * @brief Gives a prototype that asks for one its impostor proxy, baking the atlas the first
+     *        time a prototype made of these parts is seen. Runs once per prototype, when it is
+     *        `ready()`.
+     */
+    void build_impostor_(InstancePrototype& proto);
+    /** @brief The one quad every impostor is drawn on; made on first use. */
+    coopa::asset::AssetHandle<coopa::gfx::engine::data::Mesh> impostor_quad_();
+
     coopa::asset::AssetManager* assets_ = nullptr;
+    coopa::gfx::core::Device* device_ = nullptr;
+    coopa::gfx::memory::Allocator* allocator_ = nullptr;
+    coopa::gfx::command::CommandPool* cmd_pool_ = nullptr;
+    /// Keyed by what a bake is a function of: each part's mesh file, transform and colours.
+    std::unordered_map<std::string, BakedImpostor> impostors_;
+    coopa::asset::AssetHandle<coopa::gfx::engine::data::Mesh> impostor_quad_mesh_;
     /// Keyed by InstanceSetData::uid() -- see Painted.
     std::unordered_map<std::uint64_t, Painted> painted_;
     bool physics_dirty_ = false;

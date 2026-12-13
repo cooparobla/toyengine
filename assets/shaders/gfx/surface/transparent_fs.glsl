@@ -189,6 +189,13 @@ struct GfxTransparentSurface {
     // other radiance leaving the surface. Zero by default -- every other transparent shader
     // leaves this alone and stays bit-identical.
     vec3  emission;
+    // Whether this fragment stands in front of what is composited after the transparents (the
+    // coverage attachment, out_coverage below): at 0.5 and over it publishes its distance, under
+    // it nothing. Pre-filled 1 -- a surface -- so every shader that leaves it alone is
+    // bit-identical. A hook sets it for a sheet that is not one surface but separate grains or
+    // threads with gaps between: whatever lies behind such a sheet shows through it, and a
+    // fragment that published its distance would hide the whole of it however thin the sheet.
+    float coverage;
 };
 
 #ifdef GFX_SURFACE_FRAGMENT
@@ -224,6 +231,7 @@ void main() {
     s.ior         = material.refraction_ior_flags.x;
     s.thickness   = material.refraction_tint_thickness.w;
     s.emission    = vec3(0.0);
+    s.coverage    = 1.0;
     gfx_surface_fragment(s);
     N = normalize(s.normal_ws);
 
@@ -305,7 +313,9 @@ void main() {
     // is not one anything has to stay behind. The gate sits at a single 8-bit step and no
     // higher, deliberately -- water with a bed behind it has an alpha well under 1 by
     // definition, and that is the surface this attachment exists for.
-    out_coverage = mat.alpha > (1.0 / 255.0)
+    // And on the hook's own say (GfxTransparentSurface::coverage), which is 1 unless a hook for a
+    // sheet of separate grains lowered it.
+    out_coverage = mat.alpha > (1.0 / 255.0) && s.coverage >= 0.5
                        ? 1.0 / max(length(frag_world_pos - camera.camera_pos), 1e-4)
                        : 0.0;
 #endif

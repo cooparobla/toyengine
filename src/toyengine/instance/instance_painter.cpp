@@ -72,6 +72,10 @@ bool InstancePrototype::ready() const {
     return true;
 }
 
+bool InstancePrototype::has_impostor() const {
+    return impostor_start > 0.0f && impostor_proxy != nullptr && impostor_proxy->is_ready();
+}
+
 float InstancePrototype::nominal_height() const {
     const float h = bounds_max.z - bounds_min.z;
     return std::max(0.05f, h * std::max(scale_range.x, scale_range.y));

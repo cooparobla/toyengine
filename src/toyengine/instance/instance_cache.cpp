@@ -113,6 +113,14 @@ InstanceRenderCache::Chunk InstanceRenderCache::build_chunk(const InstanceSetDat
             b.bounds_min = glm::min(b.bounds_min, centre - glm::vec3(radius));
             b.bounds_max = glm::max(b.bounds_max, centre + glm::vec3(radius));
         }
+        if (p.has_impostor()) {
+            // The quad stands in for the whole prototype, so it takes the instance's own matrix.
+            PartBatch& b = batch_for(r.prototype, k_impostor_part);
+            b.impostor = true;
+            b.matrices.push_back(world);
+            b.bounds_min = glm::min(b.bounds_min, centre - glm::vec3(radius));
+            b.bounds_max = glm::max(b.bounds_max, centre + glm::vec3(radius));
+        }
     }
 
     out.bounds_min = glm::vec3(std::numeric_limits<float>::max());
@@ -150,8 +158,8 @@ InstanceRenderCache::Chunk InstanceRenderCache::build_chunk(const InstanceSetDat
 
 void InstanceRenderCache::update(const InstanceSetData& data, const std::vector<InstancePrototype>& prototypes,
                                  const glm::vec3& camera, float max_distance, int budget) {
-    // A different set, or a prototype that just FINISHED loading: what is built was built
-    // without it, so start over rather than reason about which chunks it touched.
+    // A different set, or a prototype whose meshes or impostor just ARRIVED: what is built was
+    // built without them, so start over rather than reason about which chunks it touched.
     //
     // Deliberately not the other direction. The editor rebuilds a painter's component on every
     // inspector keystroke, which re-requests each prototype's mesh asynchronously and leaves it
@@ -160,10 +168,12 @@ void InstanceRenderCache::update(const InstanceSetData& data, const std::vector<
     // The chunks are still perfectly good; collect_render() simply skips a proxy that cannot
     // draw yet.
     std::vector<std::uint8_t> ready(prototypes.size(), 0);
-    for (std::size_t i = 0; i < prototypes.size(); ++i) ready[i] = prototypes[i].ready() ? 1u : 0u;
+    for (std::size_t i = 0; i < prototypes.size(); ++i) {
+        ready[i] = static_cast<std::uint8_t>((prototypes[i].ready() ? 1u : 0u) | (prototypes[i].has_impostor() ? 2u : 0u));
+    }
     bool became_ready = ready.size() != proto_ready_.size();
     for (std::size_t i = 0; i < ready.size() && !became_ready; ++i) {
-        became_ready = ready[i] != 0 && proto_ready_[i] == 0;
+        became_ready = (ready[i] & ~proto_ready_[i]) != 0;
     }
     if (data.uid() != data_uid_ || became_ready) {
         chunks_.clear();
@@ -213,7 +223,10 @@ void InstanceRenderCache::update(const InstanceSetData& data, const std::vector<
 std::size_t InstanceRenderCache::instance_count() const {
     std::size_t n = 0;
     for (const auto& [coord, chunk] : chunks_) {
-        for (const PartBatch& b : chunk.parts) n += b.matrices.size();
+        for (const PartBatch& b : chunk.parts) {
+            // An impostor batch holds instances its prototype's mesh batches already counted.
+            if (!b.impostor) n += b.matrices.size();
+        }
     }
     return n;
 }

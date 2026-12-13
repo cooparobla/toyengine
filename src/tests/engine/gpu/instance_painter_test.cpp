@@ -4,7 +4,9 @@
  *        that draw, prototypes resolve into their parts (an object asset into two), distance
  *        thinning shrinks a batch without re-uploading it, painting at runtime rebuilds only
  *        the chunk that changed, and collidable prototypes get streamed static colliders while
- *        collision-free ones cost nothing.
+ *        collision-free ones cost nothing. A prototype that sets `impostor_start` bakes its
+ *        impostor when it resolves, and a chunk past that distance hands the renderer the
+ *        impostor's quad in place of the prototype's meshes.
  */
 
 #include <coopa/testing/test.h>
@@ -27,6 +29,7 @@
 
 #include "engine/support/checks.h"
 #include "engine/support/render_fixture.h"
+#include "engine/support/scene_variant.h"
 
 COOPA_TEST_SUITE("instance_painter");
 
@@ -357,4 +360,99 @@ COOPA_TEST(disabling_a_painter_leaves_its_records_alone) {
     toy::render::ParticleFrameState on;
     sys->collect_render(engine.scene(), glm::vec3(40.0f, 0.0f, 25.0f), {}, on);
     expect(!on.meshes.empty(), "instance_painter: re-enabling it brings the batches back");
+}
+
+/**
+ * @brief A prototype that sets `impostor_start` has an impostor baked from its own meshes when
+ *        it resolves, and each chunk draws the prototype as one or the other: its mesh parts
+ *        near the camera, its impostor quad past the start.
+ */
+COOPA_TEST(a_far_chunk_draws_a_prototype_as_its_baked_impostor) {
+    ScopedEnv fixed_dt("FIXED_DT", "0.016666667");
+    ScopedEnv no_input("NO_INPUT", "1");
+    toy::instance::InstanceSetStore::instance().clear();
+    const std::string scene = scene_variant(k_demo, "instance_impostor", [](fkyaml::node& doc) {
+        fkyaml::node* painter = scene_component(doc, "scattered", "InstancePainter");
+        if (painter == nullptr) return;
+        // The pine: an object asset of two parts, a trunk and a canopy.
+        (*painter)["prototypes"].as_seq()[0]["impostor_start"] = fkyaml::node(60.0);
+    });
+    toy::core::Engine engine(make_test_config(scene, 160, 90, 160, 90));
+    tick_frames(engine, 90);
+    InstancePainter* p = painter_of(engine);
+    auto* sys = system_of(engine);
+    require(p != nullptr && sys != nullptr && p->prototypes.size() >= 2, "instance_painter: present");
+
+    const auto& pine = p->prototypes[0];
+    require(pine.ready() && pine.parts.size() == 2, "instance_painter: the pine resolved into its two parts");
+    expect(pine.impostor_start == 60.0f, "instance_painter: the variant's impostor_start reached the prototype");
+    require(pine.has_impostor(), "instance_painter: a prototype that sets impostor_start has an impostor once it resolves");
+    const auto& m = pine.impostor_proxy->material;
+    expect(m.shader == "impostor", "instance_painter: the impostor draws through the impostor surface shader");
+    expect(m.alpha_mode == coopa::gfx::engine::components::AlphaMode::Mask, "instance_painter: cut out on its atlas's alpha");
+    expect(m.has_albedo_map() && m.has_normal_map(), "instance_painter: wearing a baked colour atlas and a baked normal atlas");
+    expect(m.shader_params.w == 8.0f, "instance_painter: of eight views");
+    // The quad is the prototype's own size, plus the margin the atlas keeps round the picture.
+    const float height = pine.bounds_max.z - pine.bounds_min.z;
+    expect(m.shader_params.y > height && m.shader_params.y < 1.1f * height,
+           "instance_painter: the quad is as tall as the whole pine (" + std::to_string(m.shader_params.y) + " against " +
+               std::to_string(height) + ")");
+    expect(m.shader_params.z < pine.bounds_min.z && m.shader_params.z > pine.bounds_min.z - 0.1f * height,
+           "instance_painter: and stands where the pine's foot does");
+    const float reach = std::max({std::abs(pine.bounds_min.x), std::abs(pine.bounds_max.x), std::abs(pine.bounds_min.y),
+                                  std::abs(pine.bounds_max.y)});
+    expect(m.shader_params.x > 0.9f * reach && m.shader_params.x < 1.6f * reach,
+           "instance_painter: and is as wide as the pine's widest turn about its trunk");
+    expect(!pine.impostor_proxy->cast_shadows, "instance_painter: an impostor casts no shadow");
+    expect(p->prototypes[1].impostor_start == 0.0f && p->prototypes[1].impostor_proxy == nullptr,
+           "instance_painter: a prototype that does not ask has none");
+
+    std::uint32_t pines = 0;
+    for (ChunkCoord c : p->data->chunks()) {
+        const auto* records = p->data->records(c);
+        if (records == nullptr) continue;
+        for (const InstanceRecord& r : *records) pines += (!r.hidden() && r.prototype == 0) ? 1u : 0u;
+    }
+    require(pines > 20, "instance_painter: the demo has pines to draw (" + std::to_string(pines) + ")");
+
+    struct Drawn {
+        std::uint32_t trunks = 0, canopies = 0, impostors = 0;
+        bool keys_distinct = true;
+    };
+    auto drawn_from = [&](const glm::vec3& camera) {
+        toy::render::ParticleFrameState state;
+        sys->collect_render(engine.scene(), camera, {}, state);
+        Drawn d;
+        std::set<std::uint64_t> keys;
+        for (const auto& b : state.meshes) {
+            d.keys_distinct = d.keys_distinct && keys.insert(b.static_key).second;
+            if (b.proxy == pine.parts[0].proxy) d.trunks += b.static_total;
+            if (b.proxy == pine.parts[1].proxy) d.canopies += b.static_total;
+            if (b.proxy == pine.impostor_proxy.get()) d.impostors += b.static_total;
+        }
+        return d;
+    };
+
+    // From the middle of the field the near chunks are meshes and the far ones impostors, and
+    // every pine is drawn exactly once.
+    const Drawn among = drawn_from(glm::vec3(0.0f, 0.0f, 10.0f));
+    expect(among.trunks > 0 && among.impostors > 0,
+           "instance_painter: from among the pines some chunks draw meshes and some impostors (" +
+               std::to_string(among.trunks) + " and " + std::to_string(among.impostors) + ")");
+    expect(among.trunks == among.canopies, "instance_painter: a chunk drawing meshes draws every part");
+    expect(among.trunks + among.impostors == pines,
+           "instance_painter: and each pine is its meshes or its impostor, never both and never neither (" +
+               std::to_string(among.trunks) + " + " + std::to_string(among.impostors) + " of " + std::to_string(pines) + ")");
+    expect(among.keys_distinct, "instance_painter: an impostor batch has a key of its own");
+
+    // From well outside the field every chunk is past the start.
+    const Drawn afar = drawn_from(glm::vec3(0.0f, 450.0f, 10.0f));
+    expect(afar.trunks == 0 && afar.canopies == 0, "instance_painter: from far off no pine is drawn as meshes");
+    expect(afar.impostors == pines, "instance_painter: every one of them is its impostor (" + std::to_string(afar.impostors) + ")");
+
+    // And a chunk comes back to meshes when the camera does. Not necessarily the same chunks as
+    // before: one near the start stays an impostor until the camera is a little inside it.
+    const Drawn back = drawn_from(glm::vec3(0.0f, 0.0f, 10.0f));
+    expect(back.trunks > 0 && back.trunks == back.canopies && back.trunks + back.impostors == pines,
+           "instance_painter: coming back among them brings the near chunks' meshes back (" + std::to_string(back.trunks) + ")");
 }

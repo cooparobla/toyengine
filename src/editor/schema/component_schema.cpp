@@ -1863,6 +1863,8 @@ std::map<std::string, ComponentSchema>& schema_table_() {
                     with_tip(f_float("sink", 0.0f, 0.005f, 0.0f, 5.0f), "Metres pushed into the surface, so nothing is perched on a slope"),
                     with_tip(f_float("draw_distance", 0.0f, 1.0f, 0.0f, 20000.0f), "Metres past which it is not drawn; 0 derives one from its height"),
                     with_tip(f_float("fade_start", 0.6f, 0.01f, 0.0f, 1.0f), "Thinning begins at this fraction of the draw distance"),
+                    with_tip(f_float("impostor_start", 0.0f, 1.0f, 0.0f, 20000.0f),
+                             "Metres past which it is drawn as a camera-facing billboard baked from its own meshes; 0 never"),
                     f_bool("cast_shadows", true),
                 }, prototypes_default, true), "Prototype")),
                 with_tip(f_float("collision_radius", 64.0f, 1.0f, 0.0f, 4000.0f, true),

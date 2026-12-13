@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <set>
 
 #include <coopa/scene/scene.h>
+#include <coopa/yaml/document.h>
 #include <gfxcoopa/engine/components/camera_component.h>
 #include <gfxcoopa/engine/data/mesh.h>
 #include <physxcoopa/components/box_collider.h>
@@ -14,6 +17,7 @@
 #include <physxcoopa/components/sphere_collider.h>
 #include <physxcoopa/system/physics_system.h>
 
+#include <toyengine/instance/impostor.h>
 #include <toyengine/particles/terrain_scatter.h>
 #include <toyengine/scene/runtime_object.h>
 
@@ -43,6 +47,65 @@ std::uint64_t batch_key(std::uint64_t painter, ChunkCoord c, std::uint16_t proto
     std::uint64_t k = painter ^ (coord * 0xC2B2AE3D27D4EB4Full) ^
                       ((static_cast<std::uint64_t>(proto) << 40) + (static_cast<std::uint64_t>(part) << 24) + 1ull);
     return k == 0 ? 1ull : k;
+}
+
+/** @brief A prototype's impostor batch key: its own, apart from every mesh part's. */
+std::uint64_t impostor_batch_key(std::uint64_t painter, ChunkCoord c, std::uint16_t proto) {
+    const std::uint64_t k = batch_key(painter, c, proto, 0) ^ 0xA24BAED4963EE407ull;
+    return k == 0 ? 1ull : k;
+}
+
+/** @brief FNV-1a over `bytes`, continuing from `hash`. */
+std::uint64_t fnv1a(const void* bytes, std::size_t count, std::uint64_t hash = 0xcbf29ce484222325ull) {
+    const auto* p = static_cast<const unsigned char*>(bytes);
+    for (std::size_t i = 0; i < count; ++i) {
+        hash ^= p[i];
+        hash *= 0x100000001b3ull;
+    }
+    return hash;
+}
+
+/**
+ * @brief Reads one part's geometry back off disk for the baker.
+ *
+ * A loaded mesh keeps nothing on the CPU, so the file its handle names is parsed again, through
+ * the same `Mesh::build_cpu()` the renderer's copy came from.
+ *
+ * @param part The prototype part.
+ * @param out  Receives positions, normals and the full-detail triangles.
+ * @return False when the mesh has no file behind it (a mesh made at runtime) or it cannot be read.
+ */
+bool read_part_geometry(const InstancePrototype::Part& part, ImpostorPart& out) {
+    using coopa::gfx::engine::data::Mesh;
+    using coopa::gfx::engine::data::MeshCpuData;
+    if (part.proxy == nullptr || !part.proxy->get_mesh().is_valid()) return false;
+    try {
+        const auto node = coopa::yaml::try_load_document(part.proxy->get_mesh().id().path());
+        if (!node) return false;
+        const MeshCpuData cpu = Mesh::build_cpu(*node);
+        out.positions.reserve(cpu.vertices.size());
+        out.normals.reserve(cpu.vertices.size());
+        for (const auto& v : cpu.vertices) {
+            out.positions.push_back(v.position);
+            out.normals.push_back(v.normal);
+        }
+        // Level 0 only: the index buffer carries every level of detail after it.
+        std::size_t first = 0, count = cpu.indices.size();
+        std::int64_t offset = 0;
+        if (!cpu.lods.empty()) {
+            first = cpu.lods[0].first_index;
+            count = cpu.lods[0].index_count;
+            offset = cpu.lods[0].vertex_offset;
+        }
+        if (first + count > cpu.indices.size()) return false;
+        out.indices.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            out.indices.push_back(static_cast<std::uint32_t>(static_cast<std::int64_t>(cpu.indices[first + i]) + offset));
+        }
+    } catch (const std::exception&) {
+        return false;
+    }
+    return !out.indices.empty();
 }
 
 } // namespace
@@ -119,6 +182,8 @@ void InstancePainterSystem::update_painter_(coopa::scene::Scene& scene, Instance
         }
         // Bounds need the meshes, which load asynchronously: fill them in on the frame they land.
         if (proto.bounds_min == proto.bounds_max) refresh_prototype_bounds(proto);
+        // And so does the impostor, which is a picture of them.
+        if (proto.impostor_start > 0.0f && !proto.impostor_resolved) build_impostor_(proto);
         const float d = proto.draw_distance > 0.0f ? proto.draw_distance
                                                    : std::clamp(150.0f * proto.nominal_height(), 40.0f, 2000.0f);
         max_distance = std::max(max_distance, d);
@@ -127,6 +192,144 @@ void InstancePainterSystem::update_painter_(coopa::scene::Scene& scene, Instance
 
     p.cache.update(*painter.data, painter.prototypes, camera, max_distance, painter.chunk_build_budget);
     update_collision_(scene, painter, p, camera);
+}
+
+// --- impostors ---
+
+coopa::asset::AssetHandle<coopa::gfx::engine::data::Mesh> InstancePainterSystem::impostor_quad_() {
+    using coopa::gfx::engine::data::Mesh;
+    using coopa::gfx::engine::data::MeshCpuData;
+    using coopa::gfx::engine::data::Vertex;
+    if (impostor_quad_mesh_.is_loaded()) return impostor_quad_mesh_;
+    const char* id = "runtime/instance/impostor_quad";
+    if (auto existing = assets_->get<Mesh>(id); existing.is_loaded()) {
+        impostor_quad_mesh_ = existing;
+        return impostor_quad_mesh_;
+    }
+    // One unit across and one unit tall, standing on its bottom edge in the XZ plane. The
+    // `impostor` shader reads only where on the quad a corner is (its uv) and places it from the
+    // instance's matrix, so the tangent frame here is the billboard's: tangent right, normal
+    // toward the viewer, and uv.y 0 at the top, where the atlas's first row is.
+    MeshCpuData quad;
+    const glm::vec3 normal(0.0f, -1.0f, 0.0f);
+    const glm::vec4 tangent(1.0f, 0.0f, 0.0f, 1.0f);
+    quad.vertices = {
+        Vertex{{-0.5f, 0.0f, 0.0f}, normal, {0.0f, 1.0f}, tangent},
+        Vertex{{0.5f, 0.0f, 0.0f}, normal, {1.0f, 1.0f}, tangent},
+        Vertex{{0.5f, 0.0f, 1.0f}, normal, {1.0f, 0.0f}, tangent},
+        Vertex{{-0.5f, 0.0f, 1.0f}, normal, {0.0f, 0.0f}, tangent},
+    };
+    quad.indices = {0, 1, 2, 0, 2, 3};
+    quad.bounds_min = glm::vec3(-0.5f, 0.0f, 0.0f);
+    quad.bounds_max = glm::vec3(0.5f, 0.0f, 1.0f);
+    quad.lods.push_back({0u, 6u, 0, 0.0f, {}});
+    impostor_quad_mesh_ = assets_->create<Mesh>(id, std::make_shared<Mesh>(Mesh::from_cpu(*device_, *allocator_, std::move(quad))));
+    return impostor_quad_mesh_;
+}
+
+void InstancePainterSystem::build_impostor_(InstancePrototype& proto) {
+    using coopa::gfx::engine::components::AlphaMode;
+    using coopa::gfx::engine::components::MeshRenderer;
+    using coopa::gfx::engine::components::PBRMaterial;
+    using coopa::gfx::engine::data::Texture;
+    proto.impostor_resolved = true;
+    if (assets_ == nullptr || device_ == nullptr || allocator_ == nullptr || cmd_pool_ == nullptr) return;
+
+    // What the bake is a function of, as a key: a rebuilt component, or a second painter with
+    // the same palette, finds the atlas already made.
+    const ImpostorParams params;
+    std::uint64_t hash = fnv1a(&params.views, sizeof(params.views));
+    hash = fnv1a(&params.tile, sizeof(params.tile), hash);
+    std::string signature;
+    for (const InstancePrototype::Part& part : proto.parts) {
+        const PBRMaterial& m = part.proxy->material;
+        const glm::vec4 emissive = m.gpu_emissive();
+        const std::string& path = part.proxy->get_mesh().id().path();
+        signature += path + "|";
+        hash = fnv1a(path.data(), path.size(), hash);
+        hash = fnv1a(&part.local, sizeof(part.local), hash);
+        hash = fnv1a(&m.albedo, sizeof(m.albedo), hash);
+        hash = fnv1a(&emissive, sizeof(emissive), hash);
+        hash = fnv1a(&m.roughness, sizeof(m.roughness), hash);
+    }
+    char tail[24];
+    std::snprintf(tail, sizeof(tail), "%016llx", static_cast<unsigned long long>(hash));
+    signature += tail;
+
+    auto found = impostors_.find(signature);
+    if (found == impostors_.end()) {
+        BakedImpostor baked;
+        std::vector<ImpostorPart> parts;
+        parts.reserve(proto.parts.size());
+        float roughness = 0.0f;
+        bool read = true;
+        for (const InstancePrototype::Part& part : proto.parts) {
+            ImpostorPart ip;
+            if (!read_part_geometry(part, ip)) {
+                read = false;
+                break;
+            }
+            const PBRMaterial& m = part.proxy->material;
+            ip.local = part.local;
+            ip.albedo = m.albedo;
+            ip.emissive = glm::vec3(m.gpu_emissive());
+            roughness += m.roughness;
+            parts.push_back(std::move(ip));
+        }
+        const ImpostorAtlas atlas = read ? bake_impostor(parts, params) : ImpostorAtlas{};
+        if (atlas.empty()) {
+            log_once_("[InstancePainter] '" + proto.label() +
+                      "' sets impostor_start, but its meshes cannot be read back from a file to bake one; "
+                      "it is drawn as meshes at every distance");
+        } else {
+            // Clamped, so a sample at a picture's edge never reaches round to the row's far end;
+            // mip-mapped, so a quad a few pixels tall is the picture's average and not its noise.
+            coopa::gfx::SamplerDesc sampler = coopa::gfx::SamplerDesc::trilinear_repeat();
+            sampler.address = coopa::gfx::AddressMode::ClampToEdge;
+            const auto upload = [&](const std::vector<std::uint8_t>& pixels, coopa::gfx::Format format, const char* what) {
+                // The id is the bake's own key, so a texture already under it holds these very
+                // pixels: another scene's painter system made it, and the asset manager kept it.
+                const std::string id = std::string("runtime/instance/impostor/") + tail + "/" + what;
+                if (auto existing = assets_->get<Texture>(id); existing.is_loaded()) return existing;
+                auto texture = std::make_shared<Texture>(Texture::upload(*device_, *allocator_, *cmd_pool_, pixels.data(),
+                                                                         static_cast<std::uint32_t>(atlas.width),
+                                                                         static_cast<std::uint32_t>(atlas.height), format, sampler));
+                return assets_->create<Texture>(id, std::move(texture));
+            };
+            baked.albedo = upload(atlas.albedo, coopa::gfx::Format::RGBA8_Srgb, "albedo");
+            baked.normals = upload(atlas.normals, coopa::gfx::Format::RGBA8_Unorm, "normals");
+            baked.params = glm::vec4(atlas.half_width, atlas.quad_height, atlas.pivot, static_cast<float>(atlas.views));
+            baked.emissive = atlas.emissive;
+            baked.roughness = roughness / static_cast<float>(parts.size());
+            baked.usable = true;
+        }
+        found = impostors_.emplace(signature, std::move(baked)).first;
+    }
+    const BakedImpostor& baked = found->second;
+    if (!baked.usable) return;
+
+    auto proxy = std::make_shared<MeshRenderer>();
+    proxy->set_mesh_path("impostor_quad");
+    proxy->set_mesh(impostor_quad_());
+    // A flat picture of something that casts: its shadow would be a card's.
+    proxy->cast_shadows = false;
+    // Probe and GI bakes draw with stock shaders, which would see the bare unit quad.
+    proxy->affects_reflection_probes = false;
+    PBRMaterial& m = proxy->material;
+    m.albedo = glm::vec3(1.0f);
+    m.metallic = 0.0f;
+    m.roughness = baked.roughness;
+    m.alpha_mode = AlphaMode::Mask;
+    m.alpha_cutoff = 0.5f;
+    m.shader = "impostor";
+    m.shader_params = baked.params;
+    m.albedo_handle = baked.albedo;
+    m.normal_handle = baked.normals;
+    if (baked.emissive != glm::vec3(0.0f)) {
+        m.emissive = baked.emissive;
+        m.emissive_strength = 1.0f;
+    }
+    proto.impostor_proxy = std::move(proxy);
 }
 
 // --- collision ---
@@ -315,14 +518,36 @@ void InstancePainterSystem::collect_render(coopa::scene::Scene& scene, const glm
         const auto it = painted_.find(painter->data->uid());
         if (it == painted_.end()) continue;   // rebuilt since the update: drawn again next frame
         const Painted& p = it->second;
+        std::vector<std::uint8_t> as_impostor(painter->prototypes.size(), 0);
         for (const auto& [coord, chunk] : p.cache.chunks()) {
+            // First which of this chunk's prototypes are far enough to be their impostors. Every
+            // batch of a prototype in a chunk has the same bounds, so one answer serves them all.
+            bool any_impostor = false;
+            for (const InstanceRenderCache::PartBatch& b : chunk.parts) {
+                if (!b.impostor || b.prototype >= painter->prototypes.size()) continue;
+                const InstancePrototype& proto = painter->prototypes[b.prototype];
+                if (!any_impostor) std::fill(as_impostor.begin(), as_impostor.end(), std::uint8_t{0});
+                any_impostor = true;
+                const glm::vec3 d = glm::max(glm::max(b.bounds_min - camera, camera - b.bounds_max), glm::vec3(0.0f));
+                b.impostor_shown = proto.has_impostor() && impostor_wanted(glm::length(d), proto.impostor_start, b.impostor_shown);
+                as_impostor[b.prototype] = b.impostor_shown ? 1u : 0u;
+            }
             for (const InstanceRenderCache::PartBatch& b : chunk.parts) {
                 if (b.matrices.empty() || b.prototype >= painter->prototypes.size()) continue;
                 const InstancePrototype& proto = painter->prototypes[b.prototype];
-                if (b.part >= proto.parts.size()) continue;
-                auto* proxy = proto.parts[b.part].proxy;
+                const bool swapped = any_impostor && as_impostor[b.prototype] != 0;
+                // One or the other: the impostor batch when the chunk has swapped, the mesh
+                // parts when it has not.
+                if (b.impostor != swapped) continue;
+                coopa::gfx::engine::components::MeshRenderer* proxy = nullptr;
+                if (b.impostor) {
+                    proxy = proto.impostor_proxy.get();
+                } else {
+                    if (b.part >= proto.parts.size()) continue;
+                    proxy = proto.parts[b.part].proxy;
+                }
                 if (proxy == nullptr || !proxy->is_ready()) continue;
-                proxy->cast_shadows = painter->cast_shadows && proto.cast_shadows;
+                if (!b.impostor) proxy->cast_shadows = painter->cast_shadows && proto.cast_shadows;
 
                 const glm::vec3 d = glm::max(glm::max(b.bounds_min - camera, camera - b.bounds_max), glm::vec3(0.0f));
                 const std::uint32_t drawn = particles::TerrainScatterCache::thinned_count(
@@ -342,7 +567,8 @@ void InstancePainterSystem::collect_render(coopa::scene::Scene& scene, const glm
                 mb.bounds_max = b.bounds_max;
                 // Static: the renderer keeps the chunk in its own GPU buffer, uploaded once per
                 // build, and (because the version does not move) treats it as not having moved.
-                mb.static_key = batch_key(p.key, coord, b.prototype, b.part);
+                mb.static_key = b.impostor ? impostor_batch_key(p.key, coord, b.prototype)
+                                           : batch_key(p.key, coord, b.prototype, b.part);
                 mb.static_version = b.build_id;
                 mb.static_total = static_cast<std::uint32_t>(b.matrices.size());
                 out.meshes.push_back(mb);

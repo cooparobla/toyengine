@@ -641,7 +641,9 @@ void Engine::prepare_scene_(coopa::scene::Scene& scene, bool drain_assets) {
     world::install_heightmap_terrain_system(scene, ctx_.device(), ctx_.allocator(), ctx_.command_pool(), assets_);
     // Order 62: painted instances -- builds their chunks against ground the two terrain systems
     // above have just finished, and streams their colliders before Physics (100) reconciles.
-    instance::install_instance_painter_system(scene, &assets_);
+    // It bakes a prototype's impostor atlas itself, so it is handed what a texture is made with.
+    instance::install_instance_painter_system(scene, &assets_)
+        ->set_gpu(ctx_.device(), ctx_.allocator(), ctx_.command_pool());
     // Order 63: procedural graphs -- bakes a node graph into an object subtree. After the terrain
     // systems (60/61) so a graph can sample ground, and before Physics (100) so a collider it
     // emits is stepped the same frame. Its `bake: on_load` graphs hold the loading screen via
@@ -2071,6 +2073,23 @@ render::ToyRenderConfig Engine::make_render_config_(const AppConfig& config,
         /* tese */ "foliage.tese",
         /* shadow_tese */ "foliage_shadow.tese",
         /* shadow_cube_tese */ "foliage_shadow_cube.tese",
+    });
+
+    // Impostors: an instanced prototype seen from far off, as one quad per instance that turns
+    // about the instance's own up axis to face the camera and wears the atlas view baked from
+    // nearest that side (impostor_surface.glsl; the atlas is toyengine/instance/impostor.h's).
+    // The fragment stage is the stock backbone: the atlas is the material's albedo and normal
+    // maps, cut out by the albedo's alpha. No shadow entry points -- an impostor does not cast.
+    rc.surface_shaders.add({
+        /* name  */ "impostor",
+        /* domain */ coopa::gfx::pipeline::SurfaceShaderDomain::Opaque,
+        /* vert  */ "impostor.vert",
+        /* frag  */ "impostor.frag",
+        /* shadow_vert */ "",
+        /* shadow_frag */ "",
+        /* shadow_cube_vert */ "",
+        /* shadow_cube_frag */ "",
+        /* cull */ coopa::gfx::CullMode::None, // the quad is built in the shader, facing either way
     });
 
     // Hair and fur: strands bending in the same world wind foliage reads, plus the lengthways

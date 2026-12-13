@@ -18,6 +18,7 @@ written by [`tools/gen_instance_paint_demo.py`](../../../tools/gen_instance_pain
 | [`instance_set.h`](instance_set.h) | `InstanceRecord` (48 bytes), `InstanceSetData` (a sparse grid of chunks), `InstanceSetStore`, and the `.instances` file. Pure CPU; unit-tested directly. |
 | [`instance_painter.h`](instance_painter.h) | `InstancePrototype`, the `InstancePainter` component, and `resolve_prototype()`. |
 | [`instance_cache.h`](instance_cache.h) | `InstanceRenderCache` -- a chunk's records turned into world matrices, grouped by the (prototype, mesh part) they draw as. |
+| [`impostor.h`](impostor.h) | `bake_impostor()` -- a software rasteriser that draws a prototype's meshes from a ring of sides into one atlas, for the quad a far instance is drawn as. Pure CPU; unit-tested directly. |
 | [`instance_painter_system.h`](instance_painter_system.h) | `InstancePainterSystem` (order **62**): builds the chunks, hands the renderer their batches, streams the colliders. |
 | `instance_yaml.cpp` | The `"InstancePainter"` scene parser. |
 
@@ -44,6 +45,7 @@ Place, Cluster and Select).
       sink: 0.05                     # metres pushed into the surface
       draw_distance: 0               # 0 = automatic, from the prototype's height
       fade_start: 0.6                # thinning begins at this fraction of the draw distance
+      impostor_start: 0              # metres past which it is a baked billboard; 0 = never
     - mesh: rock_small               # ...or a bare mesh plus a material
       material: { albedo: { r: 0.5, g: 0.5, b: 0.52 }, roughness: 0.9 }
 ```
@@ -70,12 +72,14 @@ lost on each one. `world::TileMapStore` exists for the same reason and is the mo
 ```
 InstancePainterSystem::execute()              (order 62: after terrain 60/61, before Physics 100)
 ├─ resolve_prototype() once per prototype     (SceneLoader::instantiate -> walk for MeshRenderers)
+├─ build_impostor_() once per prototype       (only with impostor_start: bake, upload, make the quad proxy)
 ├─ InstanceRenderCache::update()              (drop what moved or went out of range; build <= 2)
 │     build_chunk(): records -> world matrices per (prototype, part), shuffled, with bounds
 └─ update_collision_()                        (one runtime child per collidable instance in range)
 
 Engine::sync_particle_render_state_()          (after late_update, before render)
-└─ collect_render(): frustum-cull each chunk, thin by distance, append MeshInstanceBatches
+└─ collect_render(): per chunk pick meshes or impostor, frustum-cull, thin by distance,
+                     append MeshInstanceBatches
 
 ToyRenderPipeline::gather_meshes_()
 └─ each batch is one item with its own persistent GPU instance buffer (static_key), its own
@@ -94,6 +98,52 @@ ToyRenderPipeline::gather_meshes_()
 - **Determinism.** A record stores its own seed, so a rebuild reproduces the same instance. The
   brush hashes every random number from `(seed, cell)`, so a dab is reproducible whatever order
   its candidates are consumed in.
+
+## Impostors
+
+`impostor_start: <metres>` on a prototype is the whole of the authoring: past that distance the
+prototype is drawn as one camera-facing quad per instance, and nothing is authored for it.
+
+- **What is baked.** When the prototype resolves, `bake_impostor()` ([`impostor.h`](impostor.h))
+  draws all of its parts together -- each with its own local transform and its material's flat
+  albedo -- from 8 directions around the prototype's up axis (+Z), orthographically, into one
+  512 x 64 atlas. Two images come out: colour with coverage in alpha, and the surface normal in
+  each view's own frame. The geometry is read back from the mesh's file through
+  `Mesh::build_cpu()`, because a loaded mesh keeps nothing on the CPU; a mesh made at runtime has
+  no file, so its prototype warns once and stays meshes. Both images go to the GPU as runtime
+  textures and are shared by every prototype made of the same parts, so an editor keystroke that
+  rebuilds the component bakes nothing again.
+- **What is drawn.** A shared unit quad through the `impostor` surface shader
+  (`assets/shaders/impostor_surface.glsl`), on a CUTOUT material whose albedo and normal maps
+  are the atlas. The shader places the quad from the instance's matrix -- standing on the
+  instance's up axis, turned about it to face the camera, leaning back a little when seen from
+  above -- sizes it from the baked bounds in `shader_params`, and picks the view baked from
+  nearest the camera's side of that instance. The stock fragment stage does the rest, so an
+  impostor is lit, shadowed and fogged like any opaque surface.
+- **When it is used.** Per chunk, per frame, in `collect_render()`: a chunk whose nearest
+  instance bound is past the prototype's `impostor_start` hands over the prototype's impostor
+  batch INSTEAD of its mesh-part batches, and comes back to meshes once it is inside 0.9 of that
+  distance (`impostor_wanted()`), so a camera resting on the boundary does not flip a chunk
+  every frame. The swap is a chunk at a time, so `chunk_size` is also how much ground changes
+  at once. Thinning toward `draw_distance` applies to the impostor batch as to any other.
+- **What it costs.** One more matrix array per chunk for a prototype that asks (an impostor
+  takes the instance's own matrix, a mesh part the matrix times its local), four vertices an
+  instance to draw, and no shadow pass at all.
+
+Limits, all of which a prototype avoids by leaving `impostor_start` at 0:
+
+- **An impostor casts no shadow**, so a prototype's shadow ends where its meshes do.
+- **Only flat colour is baked.** A part's albedo and emissive reach the atlas; its textures, its
+  alpha mask and its surface shader do not, so a leaf-card canopy bakes as solid cards.
+- **The views ring the up axis only.** There is no picture from above: the quad leans toward a
+  high camera but shows the side view. An instance lying on its side, or turned every which way
+  (a tumbled rock), is the wrong thing to give one to.
+- **Lying snow misses it.** The weather's snow layer settles on what faces up, and reads the
+  quad's own facing for that, which is sideways: a mesh whitens and its impostor stays bare.
+- **The view snaps.** Walking round an instance changes its picture in steps of 45 degrees.
+- **Two prototypes on one spot** (a trunk and a canopy placed as separate instances) are two
+  quads. Each hangs at the front of its own bounds rather than through its axis, so the wider
+  one is in front, as its surface would be.
 
 ## Collision
 
@@ -150,6 +200,9 @@ the demo's pine does.
    adjust it.
 
 ## Not here yet
+
+- Impostors with baked textures or a view from above (an octahedral atlas), and a cross-fade
+  between a chunk's meshes and its impostors in place of the swap.
 
 - Surface filters on the brush: slope, world height, terrain splat layer. The density model has a
   minimum spacing, but a stroke across a cliff face will plant on it.

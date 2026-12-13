@@ -17,6 +17,7 @@ Study these first -- they are complete, small, and documented:
 | `foliage.vert`, `foliage.frag`, `foliage_shadow.vert`, `foliage_shadow_cube.vert`, `foliage_surface.glsl` | Opaque | vertex displacement driven by the world wind (`gfx_world.wind`, so shadow entry points include world.glsl at set 1) with matching shadow entry points; `foliage.frag` shows `GFX_SURFACE_KEEP_BACKFACE_NORMAL`; `shader_params` layout doc |
 | `triplanar.vert`, `triplanar.frag` | Opaque | custom varyings (locations 6-10), redefined sample macros, replaced normal |
 | `terrain_styled.frag` | Opaque | per-vertex data packed in uv.x decoded per pixel; procedural world-space detail |
+| `impostor.vert`, `impostor.frag`, `impostor_surface.glsl` | Opaque | geometry built ENTIRELY in the vertex hook from the instance's model matrix and `camera.camera_pos` (a camera-facing quad), the hook rewriting `uv` to pick an atlas tile and setting the tangent frame a normal map is decoded through; a stock fragment stage with both sample macros redefined (a mip bias) |
 | `water.vert`, `water.frag`, `water_surface.glsl` | Transparent | one file for both stages, `GFX_SURFACE_CUSTOM_VARYING`, `shader_params_ext`, forward globals |
 
 All in `assets/shaders/`; the backbones are in `assets/shaders/gfx/surface/`. Shared lighting
@@ -30,7 +31,7 @@ headers (`gfx/brdf.glsl`, `gfx/ibl.glsl`, `gfx/sky.glsl`, `gfx/spot_light.glsl`)
 | Vertex backbone | `gfx/surface/gbuffer_vs.glsl` (+ `shadow_vs.glsl`, `shadow_cube_vs.glsl`) | `gfx/surface/transparent_vs.glsl` |
 | Fragment backbone | `gfx/surface/gbuffer_fs.glsl` | `gfx/surface/transparent_fs.glsl` |
 | Vertex hook | `void gfx_surface_vertex(inout GfxSurfaceVertex v)` -- edit `position_ws`, `normal_ws`, `tangent_ws` (also has `_os` inputs, `uv`, `model`, `normal_matrix`) | same, plus `vec4 v.custom` to pass to the fragment |
-| Fragment hook | `void gfx_surface_fragment(inout GfxSurface s)` -- `albedo, metallic, roughness, ao, emissive, normal_ws, position_ws, uv, tbn`; runs after map sampling and the cutout test | `void gfx_surface_fragment(inout GfxTransparentSurface s)` -- `normal_ws, position_ws, uv, custom, albedo, alpha, roughness, thickness, ior` |
+| Fragment hook | `void gfx_surface_fragment(inout GfxSurface s)` -- `albedo, metallic, roughness, ao, emissive, normal_ws, position_ws, uv, tbn`; runs after map sampling and the cutout test | `void gfx_surface_fragment(inout GfxTransparentSurface s)` -- `normal_ws, position_ws, uv, custom, albedo, alpha, roughness, thickness, ior, emission, coverage` (`coverage` is pre-filled 1; under 0.5 the fragment does not hide what is composited after the transparents, e.g. the volumetric cloud layer -- for a sheet of separate grains rather than a surface) |
 | Inputs | `gfx_params` (the 4 `shader_params`), `gfx_time` = (time, dt, frame, water clock) | also `gfx_params_ext0/1` (8 `shader_params_ext`), `forward_globals`, `camera`, `lights` |
 | Stock fallbacks | `gbuffer.vert`, `gbuffer.frag`, `shadow_depth.vert/.frag`, `shadow_cube.vert/.frag` | `transparent.vert`, `transparent.frag` |
 

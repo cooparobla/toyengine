@@ -31,6 +31,7 @@
  *       sink: 0.05                     # metres pushed into the surface
  *       draw_distance: 0               # 0 = automatic, from the prototype's height
  *       fade_start: 0.6                # thinning begins at this fraction of the draw distance
+ *       impostor_start: 0              # metres past which it is a baked billboard; 0 = never
  *     - mesh: rock_small               # ...or a bare mesh plus a material
  *       material: { albedo: { r: 0.5, g: 0.5, b: 0.52 }, roughness: 0.9 }
  * @endcode
@@ -154,6 +155,14 @@ struct InstancePrototype {
     float draw_distance = 0.0f;
     /** @brief Thinning starts at this fraction of `draw_distance`. */
     float fade_start = 0.6f;
+    /**
+     * @brief Metres past which a chunk draws this prototype as its impostor; 0 never does.
+     *
+     * The impostor is one camera-facing quad per instance wearing a picture of the prototype
+     * baked from its own meshes and flat material colours when it resolves (impostor.h), so
+     * nothing is authored for it. It casts no shadow. `draw_distance` stays the far limit.
+     */
+    float impostor_start = 0.0f;
     bool cast_shadows = true;
     /** @brief A short label for the editor's palette; the asset name when empty. */
     std::string name;
@@ -192,6 +201,16 @@ struct InstancePrototype {
     std::shared_ptr<coopa::scene::SceneObject> templ;
     /** @brief A `mesh` prototype's single proxy, which nothing else owns. */
     std::shared_ptr<coopa::gfx::engine::components::MeshRenderer> own_proxy;
+    /**
+     * @brief The impostor's proxy: a quad on the `impostor` surface shader wearing the baked
+     *        atlas. Null for a prototype with no `impostor_start`, and until the bake has run.
+     */
+    std::shared_ptr<coopa::gfx::engine::components::MeshRenderer> impostor_proxy;
+    /** @brief The impostor bake ran (successfully or not); it is not tried again. */
+    bool impostor_resolved = false;
+
+    /** @brief The prototype asks for an impostor and has one a batch can draw. */
+    bool has_impostor() const;
 };
 
 /**

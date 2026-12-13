@@ -10,6 +10,10 @@
  * `build_id` the renderer uses as its upload version, and a shuffled order so drawing a prefix
  * thins the chunk evenly with distance.
  *
+ * A prototype with an impostor (`InstancePrototype::has_impostor()`) gets one more batch per
+ * chunk beside its mesh parts: the same instances as bare prototype matrices, for the quad the
+ * impostor is drawn on. Which of the two a chunk draws is decided per frame by the system.
+ *
  * Pure CPU: no Vulkan, no `Scene`. The matrices it holds are what the renderer points at, so
  * they must not move while a frame is in flight -- `update()` runs in the painter system's
  * `execute()`, well before render.
@@ -36,6 +40,9 @@ namespace instance {
  */
 class InstanceRenderCache {
 public:
+    /** @brief The `PartBatch::part` of a prototype's impostor batch, which is no mesh part. */
+    static constexpr std::uint32_t k_impostor_part = 0xFFFFFFFFu;
+
     /** @brief The instances of one (prototype, mesh part) inside one chunk: one instanced draw. */
     struct PartBatch {
         std::vector<glm::mat4> matrices;   ///< World space, shuffled.
@@ -46,6 +53,13 @@ public:
         std::vector<glm::vec4> foliage1;
         std::uint16_t prototype = 0;
         std::uint32_t part = 0;            ///< The prototype's part index, not the mesh's slot.
+        /// The prototype's impostor batch: `part` is `k_impostor_part` and each matrix is an
+        /// instance's own, with no part's local transform in it.
+        bool impostor = false;
+        /// Whether the chunk drew this impostor the last time the system asked, which is what
+        /// its swap back to meshes is held against (`impostor_wanted()`). Render-side state of
+        /// a batch the cache otherwise only reads, hence mutable.
+        mutable bool impostor_shown = false;
         glm::vec3 bounds_min{0.0f}, bounds_max{0.0f};
         std::uint64_t build_id = 0;        ///< Process-unique per build: the upload version.
         float draw_distance = 0.0f;        ///< Resolved for this prototype (0 = always drawn).
@@ -94,8 +108,8 @@ public:
 private:
     std::unordered_map<ChunkCoord, Chunk, ChunkCoordHash> chunks_;
     std::uint64_t data_uid_ = 0;
-    /// Which prototypes were ready last update: one becoming ready rebuilds everything, since
-    /// its parts were skipped while it loaded.
+    /// What each prototype had last update -- bit 0 its meshes, bit 1 its impostor. Either
+    /// arriving rebuilds everything, since its batches were skipped while it was missing.
     std::vector<std::uint8_t> proto_ready_;
     std::size_t wanted_ = 0;
     std::size_t pending_ = 0;

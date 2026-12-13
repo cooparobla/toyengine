@@ -79,6 +79,7 @@ void parse_prototype(const fkyaml::node& node, InstancePrototype& p, coopa::asse
     read(node, "sink", p.sink);
     read(node, "draw_distance", p.draw_distance);
     read(node, "fade_start", p.fade_start);
+    read(node, "impostor_start", p.impostor_start);
     read(node, "cast_shadows", p.cast_shadows);
 
     // A `mesh` prototype's proxy is built here, where the AssetManager and the base dir are:

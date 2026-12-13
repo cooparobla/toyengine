@@ -139,6 +139,23 @@ It is for OPAQUE materials: shadow passes use the stock shaders, so a CUTOUT tri
 would cast its mesh-UV silhouette. The kitchen_sink test scene (`tests/fixtures/scenes/kitchen_sink`) shows both spaces side by side
 (`triplanar_world`, `triplanar_local`).
 
+## Impostor surface shader
+
+`shader: impostor` ([shaders/impostor_surface.glsl](shaders/impostor_surface.glsl)) draws a unit
+quad as a billboard of the INSTANCE it is drawn for: standing on the instance's own up axis,
+turned about it to face the camera, wearing the atlas view baked from nearest the camera's side.
+Nothing authors a material on it. The instance painter makes one for every prototype that sets
+`impostor_start`, from an atlas it bakes itself -- see
+[src/toyengine/instance/README.md](../src/toyengine/instance/README.md)'s *Impostors*.
+
+```yaml
+shader: impostor
+shader_params: [half_width, height, pivot, views]   # the baked quad, object units, and the atlas's view count
+alpha_mode: CUTOUT                                  # the albedo map's alpha is the silhouette
+```
+
+It is an OPAQUE-domain shader with no shadow entry points: an impostor does not cast.
+
 ## Tessellation and displacement
 
 Any `MeshRenderer` can subdivide on the GPU near the camera (Unity's tessellation option): each

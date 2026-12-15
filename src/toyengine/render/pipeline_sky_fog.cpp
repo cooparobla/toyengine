@@ -7,6 +7,7 @@
  * (and the rules that govern them) are in toy_render_pipeline.h.
  */
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -172,6 +173,13 @@ void ToyRenderPipeline::record_clouds_(coopa::gfx::command::CommandBuffer& cmd, 
         }
         cp.storm_count = n;
     }
+    cp.field_frame = curved ? cs.field_frame : glm::mat3(1.0f);
+    // The coverage grid, like the storms, is measured about the world's centre.
+    cp.cover_grid_live = curved && cs.coverage_grid.size() == passes::SkyCloudPass::kCoverGridCells;
+    if (cp.cover_grid_live) {
+        cp.cover_frame = cs.coverage_frame;
+        std::copy(cs.coverage_grid.begin(), cs.coverage_grid.end(), cp.cover_grid.begin());
+    }
     cp.day_fill = cs.day_fill;
     cp.night_fill = cs.night_fill;
     cp.time = cs.time;
@@ -297,12 +305,10 @@ void ToyRenderPipeline::fill_fog_block_(coopa::gfx::engine::data::LightUBO& ubo)
     }
     ubo.fog_water = glm::vec4(water_state_.surface_level, water_state_.underwater ? 1.0f : 0.0f, 0.0f, 0.0f);
     if (world_frame_) {
-        // On a curved world world-Z is no height: the fog is plain distance fog there (no height
-        // falloff, no blend toward the world-oriented sky gradient, no world-Z water cut). The
-        // shaders are untouched -- these are values they already handle.
-        ubo.fog_height.y = 0.0f;
-        ubo.fog_height.z = 0.0f;
-        ubo.fog_water    = glm::vec4(0.0f);
+        // On a curved world the shaders measure the height above the sphere
+        // (`LightUBO::world_frame`) and blend toward the sky about the camera's own up, so the
+        // height terms stand; only the underwater cut is a world-Z plane, and goes.
+        ubo.fog_water = glm::vec4(0.0f);
     }
 }
 
@@ -449,6 +455,7 @@ void ToyRenderPipeline::update_volumetrics_data_(coopa::scene::Scene& scene, con
     // The clouds' shadow on the sun's in-scatter: light shafts through gaps in the clouds.
     vol.cloud_shadow = lubo.cloud_shadow;
     vol.cloud_shadow_layer = lubo.cloud_shadow_layer;
+    vol.cloud_shadow_frame = lubo.world_frame;
     const bool dir_shadowed = config_.volumetrics_shadows_enabled &&
                               lubo.dir_shadow_params.z > 0.5f;
     vol.shadow_params = glm::vec4(dir_shadowed ? 1.0f : 0.0f,

@@ -80,16 +80,19 @@ void main() {
     vec4 world    = u_vol.inv_view_proj * vec4(ndc, 1.0);
     vec3 view_dir = normalize(world.xyz / world.w - A);
 
-    // Where there is no opaque geometry, a transparent surface covering this pixel still
-    // ends the ray: a sea seen against open sky is a surface the in-scatter belongs BEHIND,
-    // and marching past it paints the whole shell crossing over water that is already fully
-    // opaque. counts.w is 0 when the coverage attachment does not hold this frame's data
-    // (no transparent pass ran, or the device has no independent blend), which falls back to
-    // the sky distance exactly as before.
-    float d_geo = distance(A, texture(g_position_roughness, in_uv).rgb);
-    if (is_sky) {
+    // A transparent surface covering this pixel ends the ray wherever it stands nearer than
+    // the opaque scene: the coverage attachment holds only surfaces that stand in front of what
+    // is composited after the transparents (`GfxTransparentSurface::coverage`), and this is.
+    // Marching on to the opaque behind paints the air's in-scatter over everything between --
+    // over water, the water itself, all the way down to its bed, so the haze on a sea follows
+    // how deep its bed lies under a grazing view rather than how far away the sea is. Against
+    // open sky the surface is all there is. counts.w is 0 when the attachment does not hold this
+    // frame's data (no transparent pass ran, or the device has no independent blend), which
+    // leaves the opaque distance, and the sky distance, exactly as they are.
+    float d_geo = is_sky ? 1e6 : distance(A, texture(g_position_roughness, in_uv).rgb);
+    {
         float coverage = u_vol.counts.w > 0.5 ? texture(u_transparent_coverage, in_uv).r : 0.0;
-        d_geo = coverage > 0.0 ? 1.0 / coverage : 1e6;
+        if (coverage > 0.0) d_geo = min(d_geo, 1.0 / coverage);
     }
     float ray_end = min(d_geo, max(u_vol.march_params.y, 0.0));
 
@@ -254,7 +257,7 @@ void main() {
             }
             vec2  cloud_uv;
             float cloud_w;
-            cloud_shadow_lookup(u_vol.cloud_shadow, u_vol.cloud_shadow_layer, -u_vol.sun_direction.xyz, p, cloud_uv, cloud_w);
+            cloud_shadow_lookup(u_vol.cloud_shadow, u_vol.cloud_shadow_layer, u_vol.cloud_shadow_frame, -u_vol.sun_direction.xyz, p, cloud_uv, cloud_w);
             if (cloud_w > 0.0) sun_vis *= mix(1.0, textureLod(cloud_shadow_map, cloud_uv, 0.0).r, cloud_w);
             vec3 in_scatter = sun_base * sun_vis;
 

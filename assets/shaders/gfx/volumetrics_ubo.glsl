@@ -68,6 +68,7 @@ layout(set = 1, binding = 0) uniform VolumetricsUBO {
     vec4 cloud_shadow;
     vec4 cloud_shadow_layer;
     vec4 prev_froxel_params;  // xy = LAST frame's froxel_params.xy; the history grid's own mapping
+    vec4 cloud_shadow_frame;  // the world the cloud shadow map lies over: xyz centre, w radius (0 = flat)
 } u_vol;
 
 #endif // GFX_VOLUMETRICS_UBO_GLSL

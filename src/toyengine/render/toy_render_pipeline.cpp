@@ -387,7 +387,14 @@ void ToyRenderPipeline::prepare_view(coopa::gfx::presentation::Renderer& rendere
 
     // Where this frame's cloud shadow map lies, around the camera (update_lights_() hands it
     // to the shaders, record_clouds_() renders it).
-    cloud_shadow_place_ = passes::CloudShadowPass::place(glm::vec2(cam_pos), cloud_state_.shadow_distance);
+    // On a curved world it lies across the light instead (CloudShadowPass::place_across_light()).
+    if (world_frame_ && frame_scene_.dir_light != nullptr &&
+        glm::length(frame_scene_.dir_light->direction) > 1e-6f) {
+        cloud_shadow_place_ = passes::CloudShadowPass::place_across_light(
+            cam_pos, -glm::normalize(frame_scene_.dir_light->direction), cloud_state_.shadow_distance);
+    } else {
+        cloud_shadow_place_ = passes::CloudShadowPass::place(glm::vec2(cam_pos), cloud_state_.shadow_distance);
+    }
 
     frame_cam_pos_ = cam_pos;
     // Must follow the light_frame_ assignment above: update_lights_() writes through

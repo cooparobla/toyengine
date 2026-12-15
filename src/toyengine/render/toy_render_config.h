@@ -1199,7 +1199,7 @@ struct ToyRenderConfig {
     float     fog_linear_start     = 5.0f;   /**< Linear mode only: distance fog starts. */
     float     fog_linear_end       = 60.0f;  /**< Linear mode only: distance fog reaches max_opacity. */
     glm::vec3 fog_color            = glm::vec3(0.55f, 0.62f, 0.72f); /**< In-scatter colour. */
-    float     fog_height_base      = 0.0f;   /**< World Z (engine is Z-up) of full density; constant below it. */
+    float     fog_height_base      = 0.0f;   /**< World Z (engine is Z-up) of full density; constant below it. On a curved world (`env::WorldFrame`), the height above its sphere. */
     float     fog_height_falloff   = 0.0f;   /**< Metres over which density drops by e above the base; <= 0 = uniform. */
     float     fog_sky_blend        = 0.0f;   /**< 0 = flat fog_color, 1 = fully blended toward the sky gradient. */
     float     fog_sun_amount       = 0.0f;   /**< Directional (Henyey-Greenstein) sun in-scatter strength; 0 disables. */

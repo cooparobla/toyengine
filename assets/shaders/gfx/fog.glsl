@@ -62,16 +62,64 @@ float gfx_fog_height_tau(vec3 A, vec3 B, float density, float base, float fallof
     return density * length(P - lo) + gfx_fog_height_tau_above(P, hi, density, base, falloff);
 }
 
+/// The height medium's density at height `h` over the base: `density` at or below it,
+/// exp(-(h - base) / falloff) of that above.
+float gfx_fog_density_at(float h, float density, float base, float falloff) {
+    return density * exp(-max(h - base, 0.0) / falloff);
+}
+
+/// Optical depth of one stretch of a ray from `lo` -- the end nearest the world's centre, where
+/// the air is thickest -- to `hi`, its height above the sphere rising all the way. Six points,
+/// gathered toward `lo` (t = s^2) where the density changes fastest.
+float gfx_fog_curved_leg(vec3 lo, vec3 hi, float density, float base, float falloff, vec4 frame) {
+    vec3 d = hi - lo;
+    float len = length(d);
+    if (len < 1e-5) return 0.0;
+    const float xs[6] = float[6](0.03376524, 0.16939531, 0.38069041, 0.61930959, 0.83060469, 0.96623476);
+    const float ws[6] = float[6](0.08566225, 0.18038079, 0.23395697, 0.23395697, 0.18038079, 0.08566225);
+    float sum = 0.0;
+    for (int i = 0; i < 6; ++i) {
+        float s = xs[i];
+        vec3 p = lo + d * (s * s);
+        float h = length(p - frame.xyz) - frame.w;
+        sum += ws[i] * gfx_fog_density_at(h, density, base, falloff) * 2.0 * s;
+    }
+    return sum * len;
+}
+
+/// Optical depth of the height-fog medium along A -> B on a CURVED world (`frame` xyz the
+/// centre, world space, w the radius): height is measured above the sphere, so the medium lies
+/// in a shell over the ground rather than under a plane. A segment's height dips to its closest
+/// approach to the centre and rises from there, so it is split there and each leg integrated
+/// toward that lowest point.
+float gfx_fog_height_tau_curved(vec3 A, vec3 B, float density, float base, float falloff, vec4 frame) {
+    float seg_len = length(B - A);
+    if (seg_len < 1e-5) return 0.0;
+    if (falloff <= 0.0) return density * seg_len;
+    vec3 dir = (B - A) / seg_len;
+    float t = clamp(dot(frame.xyz - A, dir), 0.0, seg_len);
+    vec3 C = A + dir * t;
+    return gfx_fog_curved_leg(C, A, density, base, falloff, frame) +
+           gfx_fog_curved_leg(C, B, density, base, falloff, frame);
+}
+
 /// Transmittance of the segment A -> B. `ramp_dist` is the distance the LINEAR mode's ramp is
-/// evaluated at (its start/end are camera distances); Exponential ignores it.
-float gfx_fog_transmittance(vec3 A, vec3 B, float ramp_dist, GfxFogBlock f) {
-    float tau = gfx_fog_height_tau(A, B, f.density.y, f.height.x, f.height.y);
+/// evaluated at (its start/end are camera distances); Exponential ignores it. With `frame.w > 0`
+/// the world curves about `frame.xyz` and the height is measured above that sphere.
+float gfx_fog_transmittance(vec3 A, vec3 B, float ramp_dist, GfxFogBlock f, vec4 frame) {
+    float tau = frame.w > 0.0 ? gfx_fog_height_tau_curved(A, B, f.density.y, f.height.x, f.height.y, frame)
+                              : gfx_fog_height_tau(A, B, f.density.y, f.height.x, f.height.y);
     if (f.density.x == GFX_FOG_MODE_LINEAR) {
         float ramp = clamp((f.density.w - ramp_dist) / max(f.density.w - f.density.z, 1e-4), 0.0, 1.0);
         // Linear has no extinction of its own; the height term (when on) still thins it upward.
         return f.height.y > 0.0 ? ramp * exp(-tau) : ramp;
     }
     return exp(-tau);
+}
+
+/// The flat world's transmittance: gfx_fog_transmittance() with no curve.
+float gfx_fog_transmittance(vec3 A, vec3 B, float ramp_dist, GfxFogBlock f) {
+    return gfx_fog_transmittance(A, B, ramp_dist, f, vec4(0.0));
 }
 
 /// Ray/AABB slab test against a box centered at the origin with half-extent
@@ -242,8 +290,12 @@ float gfx_fog_hg(float cos_theta, float g) {
 /// seen along `dir`) over the whole segment, plus a directional sun lobe (Henyey-Greenstein)
 /// over the part beyond the directional start distance. Max opacity floors both
 /// transmittances so a scene never fogs out entirely when it is < 1.
+///
+/// `frame` is the world's shape (`LightUBO::world_frame`): w <= 0 is the flat world; w > 0 curves
+/// it about xyz, so the height medium lies in a shell over the sphere and the sky blend is taken
+/// about the camera's own up.
 vec4 gfx_fog_eval(vec3 cam, vec3 dir, float dist, bool is_sky, GfxFogBlock f,
-                  vec3 sky_zenith, vec3 sky_horizon, vec3 sky_ground) {
+                  vec3 sky_zenith, vec3 sky_horizon, vec3 sky_ground, vec4 frame) {
     if (f.color.w < 0.5) return vec4(0.0, 0.0, 0.0, 1.0);
 
     float t_end = is_sky ? f.range.z : dist;
@@ -260,19 +312,26 @@ vec4 gfx_fog_eval(vec3 cam, vec3 dir, float dist, bool is_sky, GfxFogBlock f,
     vec3  A = cam + dir * t0;
     vec3  B = cam + dir * t_end;
     float min_T = 1.0 - clamp(f.height.w, 0.0, 1.0);
-    float T = max(gfx_fog_transmittance(A, B, t_end - t0, f), min_T);
+    float T = max(gfx_fog_transmittance(A, B, t_end - t0, f, frame), min_T);
 
-    vec3 base = mix(f.color.rgb, sky_gradient(dir, sky_zenith, sky_horizon, sky_ground), f.height.z);
+    vec3 up = frame.w > 0.0 ? normalize(cam - frame.xyz) : vec3(0.0, 0.0, 1.0);
+    vec3 base = mix(f.color.rgb, sky_gradient(dir, up, sky_zenith, sky_horizon, sky_ground), f.height.z);
     vec3 inscatter = base * (1.0 - T);
 
     if (dot(f.sun.rgb, f.sun.rgb) > 0.0) {
         float ts = max(t0, f.sun_dir.w);
         if (t_end > ts) {
-            float Ts = max(gfx_fog_transmittance(cam + dir * ts, B, t_end - ts, f), min_T);
+            float Ts = max(gfx_fog_transmittance(cam + dir * ts, B, t_end - ts, f, frame), min_T);
             inscatter += f.sun.rgb * gfx_fog_hg(dot(dir, -f.sun_dir.xyz), f.sun.w) * (1.0 - Ts);
         }
     }
     return vec4(inscatter, T);
+}
+
+/// The flat world's fog: gfx_fog_eval() with no curve.
+vec4 gfx_fog_eval(vec3 cam, vec3 dir, float dist, bool is_sky, GfxFogBlock f,
+                  vec3 sky_zenith, vec3 sky_horizon, vec3 sky_ground) {
+    return gfx_fog_eval(cam, dir, dist, is_sky, f, sky_zenith, sky_horizon, sky_ground, vec4(0.0));
 }
 
 /// Applies gfx_fog_eval()'s result to a straight (non-premultiplied) colour.

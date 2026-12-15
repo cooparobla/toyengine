@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <toyengine/env/world_frame.h>
 
@@ -129,6 +130,11 @@ struct SkyFrameState {
     /// tilted band; a sky-state hook may retune both per world.
     glm::vec3 backdrop_to{0.853f, 0.201f, 0.482f};
     float backdrop_seed = 0.0f;
+    /// The rotation from world directions into the backdrop's own frame, in which `backdrop_to`
+    /// is measured and the stars are laid out. Identity holds the backdrop fixed to the world; a
+    /// scene whose world turns under its sky -- a ground spinning through day and night while
+    /// the camera stands on it -- hands the inverse of that turn here, and the stars rise and set.
+    glm::quat star_turn{1.0f, 0.0f, 0.0f, 0.0f};
 
     /// At most this many additional suns / moons are drawn.
     static constexpr int k_max_suns = 4;
@@ -209,6 +215,10 @@ enum class CloudType { Volumetric, Flat };
  * @brief One frame of the cloud layer (render clouds), with either sky model: the engine fills
  *        it from the render config, the weather and the scene's light every frame.
  */
+/// The coverage grid's cells along a row and its rows (`CloudFrameState::coverage_grid`).
+inline constexpr int kCloudCoverGridW = 32;
+inline constexpr int kCloudCoverGridH = 16;
+
 struct CloudFrameState {
     bool active = false;              ///< Draw the layer (and its shadows) this frame.
     CloudType type = CloudType::Volumetric;
@@ -284,6 +294,23 @@ struct CloudFrameState {
     };
     /// Live cyclones; `SkyCloudPass::kMaxStorms` of them reach the march, nearest-first.
     std::vector<Storm> storms;
+
+    /// Curved worlds only: how much of the coverage survives over each region of the world, as a
+    /// factor on it. `kCloudCoverGridW` x `kCloudCoverGridH` cells laid equirectangularly about
+    /// `coverage_frame`'s +Z -- rows from the south pole up, a row's longitude from -pi -- read
+    /// bilinearly by the march at the direction of each sample from the world's centre, BEFORE the
+    /// deck's turn: the grid stays fixed to the ground while the deck turns through it. Empty is a
+    /// factor of 1 everywhere, which is every flat world and every curved one that sets none.
+    std::vector<float> coverage_grid;
+    /// Turns a direction from the world's centre, world space, into the grid's frame (a rotation).
+    glm::mat3 coverage_frame{1.0f};
+    /// Curved worlds only: the rotation from world space into the frame the deck's FIELD is laid
+    /// out in, applied after the deck's own turn (`spin_axis`, `spin_angle`, which stay in world
+    /// space so the history reprojects by them unchanged). Storms are given in this frame and the
+    /// belts measured about `spin_axis` carried into it. Identity is the field laid out in the
+    /// world, which is every flat world and every curved one whose ground does not stand turned
+    /// in the scene.
+    glm::mat3 field_frame{1.0f};
 
     /// Seeds the weather map that PLACES the clouds. Changing it re-bakes a 512^2 compute and
     /// cuts the temporal history for a frame; 0 is the map the engine always baked, so two

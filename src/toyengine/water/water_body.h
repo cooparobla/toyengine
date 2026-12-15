@@ -196,6 +196,10 @@ public:
      */
     bool local_frame = false;
 
+    /// The forward BLEND group its surface draws in (`MeshRenderer::blend_order`), handed to the
+    /// renderer the system makes for it and to every tile. 0, with everything else, by default.
+    int blend_order = 0;
+
     /// Set by the parser from `mesh_path`; consumed by WaterSystem's bake.
     coopa::asset::AssetHandle<coopa::gfx::engine::data::SkinnedMeshSource> source;
 

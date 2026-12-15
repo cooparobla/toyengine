@@ -139,21 +139,41 @@ void main() {
     bool hit_in = sphere_hits(ro, rd, g_center, r_in, a0, a1);
     float cam_r = length(ro - g_center);
     float t_start, t_end;
+    // The stretch of the ray that runs UNDER the layer between two crossings of it, when there
+    // is one (gap1 > gap0); the march steps over it.
+    float gap0 = 0.0, gap1 = 0.0;
     if (cam_r < r_in) {
         // Below: from leaving the inner sphere to leaving the outer one -- unless the ground
         // is in the way.
         if (sphere_hits(ro, rd, g_center, g_radius, g0, g1) && g0 > 0.0) { out_color = CLEAR; return; }
         t_start = a1;
         t_end = b1;
-    } else if (cam_r < r_out) {
-        t_start = 0.0;
-        t_end = (hit_in && a0 > 0.0) ? a0 : b1;
     } else {
-        t_start = max(b0, 0.0);
-        t_end = (hit_in && a0 > 0.0) ? a0 : b1;
+        // Inside or above: from here (or from entering the outer sphere) down to the inner one.
+        t_start = cam_r < r_out ? 0.0 : max(b0, 0.0);
+        bool under = hit_in && a0 > 0.0;
+        t_end = under ? a0 : b1;
+        // And on a layer that is a shell round a world, a ray that goes under it and misses
+        // the ground comes up through it again on the far side: the layer where it wraps round
+        // the horizon, seen from under itself. From below the layer that far crossing is the
+        // only one there is; without it here the horizon's clouds are drawn until the camera
+        // rises into the layer and are gone the moment it does. A flat world's layer has no far
+        // side within reach, and is left as it was.
+        if (under && cf.world_frame.w > 0.0 &&
+            !(sphere_hits(ro, rd, g_center, g_radius, g0, g1) && g0 > 0.0)) {
+            gap0 = a0;
+            gap1 = a1;
+            t_end = b1;
+        }
     }
     t_end = min(t_end, t_scene);
-    t_end = min(t_end, t_start + MAX_MARCH);
+    t_end = min(t_end, t_start + MAX_MARCH + (gap1 - gap0));
+    // The scene stops the ray before it reaches the far crossing: the near one alone.
+    if (gap1 > gap0 && t_end <= gap1) {
+        t_end = min(t_end, gap0);
+        gap0 = 0.0;
+        gap1 = 0.0;
+    }
     if (t_end <= t_start) { out_color = CLEAR; return; }
 
     // Steps: the segment over the tier's count, clamped to 25..400 m, growing slowly with
@@ -177,7 +197,7 @@ void main() {
     // Raising cloud_quality does NOT help, which is the tell: this clamp sets the step, so past
     // the point where it binds, more steps buy nothing.
     float dt_floor = (DETAIL_PERIOD / 64.0) * 0.5;
-    float dt0 = clamp((t_end - t_start) / float(base_steps), dt_floor, 400.0);
+    float dt0 = clamp((t_end - t_start - (gap1 - gap0)) / float(base_steps), dt_floor, 400.0);
     // The start offset: interleaved gradient noise across the screen (neighbours differ, so the
     // reconstruction's spatial average sees well-spread offsets), advanced by the golden ratio
     // each time this pixel is traced again (every 4th frame), so its own offsets over time are a
@@ -205,7 +225,11 @@ void main() {
     // reaches the lookup through `mid_r` below, which is what physically matters.
     atmo.ozone.w = ATMO_BOTTOM_R * 0.001;
     atmo.ground.w = atmo.ozone.w + 100.0;
-    vec3 mid = ro + rd * (0.5 * (t_start + t_end));
+    // Lit once a ray, at the middle of its path through the layer -- of the longer of its two
+    // crossings where it has two, which is where most of its cloud is.
+    float t_mid = 0.5 * (t_start + t_end);
+    if (gap1 > gap0) t_mid = (t_end - gap1) > (gap0 - t_start) ? 0.5 * (gap1 + t_end) : 0.5 * (t_start + gap0);
+    vec3 mid = ro + rd * t_mid;
     vec3 up = normalize(mid - g_center);
     // The layer's real height (world metres) in the atmosphere, whatever its scale.
     float mid_r = atmo.ozone.w + (cf.slab.x + 0.5 * cf.slab.y) * scale * 0.001;
@@ -278,6 +302,13 @@ void main() {
     float stride = dt0;
     float fine_until = -1.0;   // after a back-off, fine steps up to here even through gaps
     for (int i = 0; i < steps && t < t_end; ++i) {
+        // Under the layer between its two crossings: on to where the ray comes up into it again.
+        if (t >= gap0 && t < gap1) {
+            t = gap1 + fract(jitter + 0.5) * dt0;
+            stride = dt0;
+            fine_until = -1.0;
+            continue;
+        }
         float dt = dt0 * (1.0 + (t - t_start) / 6000.0);
         vec3 p = ro + rd * t;
         float h = layer_height(p);
@@ -340,9 +371,14 @@ void main() {
     }
 
     // Far clouds dissolve into the haze (the sky behind already carries the air's in-scatter).
+    // On a flat world only: there the layer runs on to the far plane and the haze is what ends
+    // it. A layer that is a shell round a world ends at that world's own limb, and seen from
+    // outside the whole of it is "far" -- dissolved by distance it fades out as the camera
+    // rises from it, with the clouds at the limb going first.
     float dist = w_sum > 1e-4 ? t_weighted / w_sum : t_start + 0.5 * (t_end - t_start);
+    float haze = cf.world_frame.w > 0.0 ? 1.0 : exp(-max(dist - 4000.0, 0.0) / FADE_DIST);
     // The camera fade (render cloud_camera_fade) thins the whole layer the same way.
-    float fade = exp(-max(dist - 4000.0, 0.0) / FADE_DIST) * cf.look.y;
+    float fade = haze * cf.look.y;
     scatter *= fade;
     trans = mix(1.0, trans, fade);
     out_color = vec4(scatter, cloud_pack_sky(dist, trans, sky_block));

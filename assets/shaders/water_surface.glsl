@@ -85,6 +85,10 @@ const float WATER_BAKED_EDGE_PIXELS = 12.0;
 /// that Beer-Lambert saturates and every depth-keyed band switches off, small enough to stay
 /// well inside fp32 once fwidth() has differenced it.
 const float WATER_UNBOUNDED_DEPTH = 1.0e6;
+// How far a local-frame body's shore foam band and contact fade narrow on water that carries
+// none of the body's waves, as a share of the body's own figures (see the fragment hook).
+const float WATER_CALM_SHORE = 0.17;
+const float WATER_CALM_EDGE  = 0.33;
 vec2 water_baked_lod(float pixel_scale) {
     return vec2(WATER_BAKED_EDGE_PIXELS / max(pixel_scale, 1.0), 1.0e9);
 }
@@ -268,6 +272,29 @@ float water_flow_noise(vec2 pos, vec2 flow, float t, float scale) {
     return mix(n0, n1, abs(1.0 - 2.0 * ph0));
 }
 
+// Two-phase advected noise drawn out ALONG the current: the same pattern averaged over four taps
+// stepped `reach` metres apart down the flow, so a current draws streaks on its surface -- foam
+// strung out downstream of a rapid, slicks lying along a sea's current -- where the plain noise
+// draws round blots. Taps along the flow rather than a frame turned to it: a frame turned per
+// pixel shears the pattern wherever the current bends, by as much as the position is far from
+// the origin. Contrast is restored after the average, which would otherwise pull it to grey.
+float water_streak_noise(vec2 pos, vec2 flow, float t, float scale, float reach) {
+    float speed = length(flow);
+    vec2  step_ = speed > 1e-4 ? flow / speed * reach : vec2(0.0);
+    float ph0 = fract(t / WATER_FLOW_PERIOD);
+    float ph1 = fract(t / WATER_FLOW_PERIOD + 0.5);
+    vec2  p0  = pos - flow * ph0 * WATER_FLOW_PERIOD;
+    vec2  p1  = pos - flow * ph1 * WATER_FLOW_PERIOD;
+    float n0 = 0.0, n1 = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        vec2 o = (float(i) - 1.5) * step_;
+        n0 += water_noise((p0 + o) * scale);
+        n1 += water_noise((p1 + o) * scale + vec2(3.7, 9.1));
+    }
+    float n = mix(n0, n1, abs(1.0 - 2.0 * ph0)) * 0.25;
+    return clamp(0.5 + (n - 0.5) * (1.0 + 0.8 * min(reach * scale, 1.5)), 0.0, 1.0);
+}
+
 // Expanding rings from moving and splashing bodies (toy::water::WaterSystem's ripples, handed
 // over per frame in forward_globals). Each ring is a short wave packet travelling outward from
 // its start radius, widening and decaying as it ages; young strong rings carry a foam crest.
@@ -320,6 +347,15 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
 #endif
     float shore_depth     = max(gfx_params_ext1.x, 1e-3);
     float edge_depth      = max(gfx_params_ext1.y, 1e-3);
+#ifdef WATER_LOCAL_FRAME
+    // A body in a frame of its own is one surface among many that tile a world's water, running
+    // and still alike, told apart per vertex by how much of the body's waves each carries. Water
+    // that carries none is a stream: shallower than the open water's foam band is deep, so the
+    // band and the contact fade narrow with the waves -- continuously, and a stream running out
+    // into open water has no line across it where the foam begins.
+    shore_depth *= mix(WATER_CALM_SHORE, 1.0, wave_scale);
+    edge_depth  *= mix(WATER_CALM_EDGE, 1.0, wave_scale);
+#endif
     float ripple_strength = gfx_params_ext1.z;
     float ripple_scale    = max(gfx_params_ext1.w, 1e-3);
     // water_quality (toy::water::WaterSettings), via forward_globals.water_ripple_info.
@@ -337,6 +373,32 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
     vec2 wind = vec2(cos(gfx_params.z), sin(gfx_params.z)) * 0.25;
     vec2 drift = flow + wind;
 
+    // How fast the water runs, as a share of a brisk river's pace: what roughens it, draws its
+    // foam out into streaks and lays its slicks along it.
+    float speed  = length(flow);
+    float briskness = clamp(speed / 1.5, 0.0, 1.0);
+    // Which water this is, from what each vertex already carries, so the looks blend wherever
+    // one runs into another and no body's edge shows as a line: the full share of the waves is
+    // open sea, a fraction of it a lake (a short fetch, a small swell), none of it a stream --
+    // running -- or a pool lying still. The four shares always sum to one.
+#ifdef WATER_LOCAL_FRAME
+    float w_open  = smoothstep(0.55, 0.95, wave_scale);
+    float w_lake  = smoothstep(0.08, 0.25, wave_scale) * (1.0 - w_open);
+    float w_still = 1.0 - smoothstep(0.08, 0.25, wave_scale);
+    float w_river = w_still * smoothstep(0.15, 0.5, speed);
+    float w_pool  = w_still - w_river;
+#else
+    float w_open = 1.0, w_lake = 0.0, w_river = 0.0, w_pool = 0.0;
+#endif
+    // Slicks: lanes of smoother water lying along a current, tens of metres long, between which
+    // the surface is rougher -- the pattern a sea's or a river's current draws in its glitter.
+    // Only where the water runs; still water is left as it was.
+    float slick = 1.0;
+    if (speed > 0.02) {
+        float lanes = water_streak_noise(pos, flow * 0.6, t, 0.07, 7.0);
+        slick = mix(1.0, 0.3 + 1.4 * lanes, clamp(speed / 0.5, 0.0, 1.0) * 0.9);
+    }
+
     // --- Ripples: advected along the current, stronger where the water is churned up ---
     vec2  slope = vec2(0.0);
     float ring_foam = 0.0;
@@ -347,7 +409,9 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
         } else {
             slope = water_flow_ripples(pos, drift, t, ripple_scale) * 0.85;
         }
-        float strength = ripple_strength * (1.0 + turb * 1.5);
+        // A lake's surface is calmer than the sea's, a pool's glassy.
+        float strength = ripple_strength * (1.0 + turb * 1.5) * (1.0 + 0.6 * briskness) * slick *
+                         (1.0 - 0.45 * w_lake - 0.65 * w_pool);
         slope *= strength * detail;
 #ifndef WATER_LOCAL_FRAME
         if (length(camera.camera_pos.xy - pos) <= ring_range) water_ripple_rings(pos, slope, ring_foam);
@@ -405,6 +469,10 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
 #else
     s.normal_ws = normalize(s.normal_ws - vec3(slope, 0.0));
 #endif
+    // Running water is a little rougher than still, and smoother along its slicks.
+    s.roughness = clamp(s.roughness * mix(1.0, slick, 0.5) + 0.05 * briskness, 0.02, 1.0);
+    // Still water mirrors: a lake and a pool hold the sky sharper than a sea's chop.
+    s.roughness *= 1.0 - 0.4 * (w_lake + w_pool);
     // Past the detail distance the ripples above are skipped, and the surface stands in for them
     // by going rougher -- the filtered look of the detail it no longer draws.
     //
@@ -437,6 +505,11 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
     if (open_var > 0.0 && filtered > 0.0) {
         float v = water_noise3(s.position_ws * (1.0 / WATER_OPEN_PERIOD)) * 0.65
                 + water_noise3(s.position_ws * (2.7 / WATER_OPEN_PERIOD) + 11.3) * 0.35;
+        // A running current draws its own bands, drawn out along it.
+        if (speed > 0.05) {
+            float bands = water_streak_noise(pos, flow * 0.3, t, 1.0 / 45.0, 90.0);
+            v = mix(v, bands, clamp(speed / 0.5, 0.0, 1.0) * 0.8);
+        }
         v = clamp((v - 0.5) * 2.0, -1.0, 1.0);
         float amount = filtered * open_var;
         // Roughness carries most of it. It is what decides how much sky and sun a distant pixel
@@ -494,10 +567,17 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
     float foam = max(0.7 * turb * step(0.05, turb),
                      clamp((crest - 0.47) / 0.35, 0.0, 1.0) * step(0.35, crest));
     if (detail > 0.0) {
-        float n_turb  = water_flow_noise(pos, flow, t, 2.2);
+        // Broken water is strung out down the current -- the faster it runs, the longer the
+        // streaks -- and is never a flat sheet of white: a soft edge, a finer bubbling through it,
+        // and a thin veil of aeration over the whole of what is churned hardest.
+        float n_turb  = water_streak_noise(pos, flow, t, 1.7, 0.25 + 0.55 * briskness);
+        float bubbles = water_flow_noise(pos * 2.9, flow * 2.9, t, 2.4);
+        float th      = 1.0 - turb * 0.75;
+        float white   = smoothstep(th - 0.10, th + 0.06, n_turb) * step(0.05, turb);
+        // Holed by the bubbling, so broken water is lace over the dark water under it, not a sheet.
+        white = max(white * (0.35 + 0.65 * smoothstep(0.2, 0.7, bubbles)), turb * turb * 0.35 * (0.4 + 0.6 * bubbles));
         float n_crest = water_noise(pos * 1.7 + wind * t * 2.0);
-        float broken  = max(step(1.0 - turb * 0.7, n_turb) * step(0.05, turb),
-                            step(0.82, crest + n_crest * 0.35) * step(0.35, crest));
+        float broken  = max(white, step(0.82, crest + n_crest * 0.35) * step(0.35, crest));
         foam = mix(foam, broken, detail);
     }
 
@@ -537,8 +617,18 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
     // Shallow-to-deep: Beer-Lambert over the real depth, and opacity rising toward the
     // material's deep colour. `clarity` arrives in the (otherwise overwritten) thickness slot.
     float clarity = max(s.thickness, 1e-3);
+    // A river carries its silt and goes cloudy within a few of its own depths; a lake is stained
+    // dark and its bed is gone within an arm's depth; a pool on the rock is clear to its floor.
+    clarity *= w_open + 0.45 * w_lake + 0.5 * w_river + 1.8 * w_pool;
     float deep    = 1.0 - exp(-path / clarity);
-    float edge    = smoothstep(0.0, edge_depth, depth);
+    float edge_fade = edge_depth;
+#ifdef WATER_LOCAL_FRAME
+    // Calm water -- a stream over its own bed -- thins out over a wider and ragged margin: its
+    // shallows show the bed through them unevenly, so its edge reads as wetted ground rather than
+    // as a line laid along whatever the mesh under it does.
+    edge_fade = mix(edge_depth * (2.0 + 3.0 * water_noise(pos * 0.9 + 7.3)), edge_depth, wave_scale);
+#endif
+    float edge    = smoothstep(0.0, edge_fade, depth);
     // `edge` is the SHALLOW end's contact fade -- it hides the hard line where the surface meets
     // its bed -- so it is applied to the shallow term rather than to the finished alpha. Keyed on
     // the column, which a grazing ray over a CURVED sea can collapse toward zero even where the
@@ -554,6 +644,20 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
     s.alpha       = mix(s.alpha * edge, 0.94, deep);
 #endif
     s.thickness   = min(path, clarity * 2.0) * edge;
+#if defined(WATER_LOCAL_FRAME) && !defined(WATER_LAVA)
+    // Each water's own colour, as a turn of the body's: so a sea of another fluid keeps its hue.
+    // A lake is darker and greener -- stained, and deep for its size; a stream greener and toward
+    // the brown of what it carries; a pool a clear pale teal.
+    s.albedo *= w_open * vec3(1.0) + w_lake * vec3(0.62, 0.88, 0.78) + w_river * vec3(0.95, 1.12, 0.52) +
+                w_pool * vec3(0.9, 1.1, 1.1);
+    // Over a shallow shelf the sea is lit through to its bed and reads turquoise, not the deep's
+    // blue; a stream's shallows are clouded rather than glass.
+    float shelf = w_open * (1.0 - deep) * edge;
+    s.albedo = mix(s.albedo, s.albedo * vec3(0.8, 1.9, 1.65) + vec3(0.0, 0.03, 0.03), shelf);
+    s.alpha  = max(s.alpha, 0.3 * shelf + 0.25 * w_river * edge);
+    // Light comes through a wave's thin crest: the sea's crests are paler and greener than its troughs.
+    s.albedo = mix(s.albedo, s.albedo * vec3(1.15, 1.6, 1.45), clamp(crest, 0.0, 1.0) * 0.3 * w_open);
+#endif
 
     // --- Shore and contact foam: a broken band hugging every intersection ---
     // How far the measured depth moves across this pixel. `depth` is a single tap of the depth
@@ -574,6 +678,12 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
     float contact_t = edge_depth * 1.5;
     float contact_w = clamp(dblur, 1e-5, contact_t);
     float contact  = 1.0 - smoothstep(max(contact_t - contact_w, 0.0), contact_t + contact_w, depth);
+#ifdef WATER_LOCAL_FRAME
+    // Water carrying none of the waves is a stream running over its own bed: it meets the bank
+    // with no line of froth, only a darker wetting (the contact fade above) -- a white rim drawn
+    // round every bank reads as an outline.
+    contact *= mix(0.15, 1.0, wave_scale);
+#endif
     // Expected coverage far away (see the whitewater note), the broken band up close.
     float shore    = max(clamp(band * band * 1.15, 0.0, 1.0), 0.75 * contact);
     if (detail > 0.0) {
@@ -590,6 +700,10 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
         broken        = max(broken, contact * step(0.25, n_shore)); // contact line
         shore = mix(shore, broken, detail);
     }
+#ifdef WATER_LOCAL_FRAME
+    // A stream's shallows wet its bed; they do not froth (see the contact line above).
+    shore *= mix(0.2, 1.0, wave_scale);
+#endif
     foam = max(foam, shore * step(1e-3, band));
 
     foam = max(foam, ring_foam);

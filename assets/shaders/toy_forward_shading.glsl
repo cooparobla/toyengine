@@ -279,6 +279,7 @@ vec4 toy_forward_shade(vec3 world_pos, vec3 N, vec3 camera_pos, mat4 view, mat4 
                                  lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb)
                   * p.ambient_intensity;
     GfxIndirectSpecular ind = gfx_indirect_specular(world_pos, N, V, F0, roughness, p.sky_intensity,
+                                                    gfx_world_up(world_pos, lights.world_frame),
                                                     lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb);
     vec3 kD_ind = (vec3(1.0) - ind.F) * (1.0 - metallic);
     // Same HDRP-style occlusion composite as toy_lighting.frag (gfx/ao_composite.glsl):
@@ -336,6 +337,18 @@ vec4 toy_forward_shade(vec3 world_pos, vec3 N, vec3 camera_pos, mat4 view, mat4 
         // far enough off-axis that missing the whole depth buffer is legitimate.
         if (!ssr_hit.hit) {
             float fallback_w = silhouette_fade * (1.0 - smoothstep(0.45, 0.65, ssr_ndv));
+            // That premise fails for a LEVEL surface on a world that curves away under it (a
+            // world frame with a radius): seen at a grazing angle, its reflected ray rises off
+            // the surface into the sky, while what lies on screen just past it is ground beyond
+            // the horizon, or space beyond the limb. Sampled there, the surface shows what is
+            // behind it -- a sea that reads as glass at its horizon. Such a ray keeps the plain
+            // sky term.
+            if (lights.world_frame.w > 0.0) {
+                vec3 up_here = gfx_world_up(world_pos, lights.world_frame);
+                float level  = smoothstep(0.6, 0.85, dot(N, up_here));
+                float rising = smoothstep(-0.02, 0.02, dot(ssr_R, up_here));
+                fallback_w *= 1.0 - level * rising;
+            }
             // (silhouette_fade keeps the sub-texel limb band, where even the one-step
             // estimate below reads garbage geometry, at the plain sky fallback.)
             if (fallback_w > 0.0) {

@@ -430,6 +430,12 @@ inline void mesh_triangle_contacts(const Shape& shape, const glm::vec3& pos, con
             const glm::vec3 bary = barycentric_(under, v0, v1, v2);
             if (bary.x < -1e-4f || bary.y < -1e-4f || bary.z < -1e-4f) return;
             const float radius = shape.type == ShapeType::Sphere ? shape.radius : shape.capsule_radius;
+            // And only within a radius of it. A shape that sank through a surface has its core
+            // just under it; one whose core is further behind a face than that is not under that
+            // face but on the far side of whatever the face closes -- the outer face of a wall
+            // seen from inside the room, or the far face of a column a shape stands beside --
+            // and a contact there throws it the whole thickness of the solid sideways.
+            if (-core_side > radius) return;
             const float exit = radius - core_side;   // the whole way out, core_side <= 0
             emit(under + face_normal * (exit * 0.5f), face_normal, exit, tri);
             return;

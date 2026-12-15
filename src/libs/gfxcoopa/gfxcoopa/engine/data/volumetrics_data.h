@@ -179,6 +179,9 @@ struct alignas(16) VolumetricsUBO {
      *  fitted to the live volumes moves whenever they or the camera do, and reading last frame's
      *  grid through this frame's mapping shows up as flicker that looks like a noise problem. */
     glm::vec4 prev_froxel_params = glm::vec4(0.0f);
+    /** The world the cloud shadow map lies over -- LightUBO::world_frame's copy: xyz its centre,
+     *  w its radius; w = 0 is a flat world, whose map lies on the layer's base plane. */
+    glm::vec4 cloud_shadow_frame = glm::vec4(0.0f);
 };
 
 /**

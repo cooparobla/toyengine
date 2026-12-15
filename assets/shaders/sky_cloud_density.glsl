@@ -46,6 +46,30 @@ vec4  g_spin;     // xyz = the deck's rotation axis, w = angle (rad); w == 0 and
 /// pattern across the world as the eye moves.
 vec3  g_march_origin;
 
+/// The coverage grid's factor at the sample cloud_density() is reading, set by it before it reads
+/// the weather: 1 wherever no grid is live.
+float g_cover_factor = 1.0;
+
+/// The coverage grid's factor in the direction `d` from the world's centre (world space, the
+/// direction BEFORE the deck's turn: the grid is fixed to the ground). Bilinear, wrapped along a
+/// row and held at the poles.
+float cover_factor(vec3 d) {
+    if (cf.cover_info.x <= 0.0) return 1.0;
+    vec3 g = vec3(dot(cf.cover_frame[0].xyz, d), dot(cf.cover_frame[1].xyz, d), dot(cf.cover_frame[2].xyz, d));
+    float len = max(length(g), 1e-6);
+    g /= len;
+    float x = (atan(g.y, g.x) / 6.28318531 + 0.5) * 32.0 - 0.5;
+    float y = clamp((asin(clamp(g.z, -1.0, 1.0)) / 3.14159265 + 0.5) * 16.0 - 0.5, 0.0, 15.0);
+    float fx0 = floor(x), fy0 = floor(y);
+    float fx = x - fx0, fy = y - fy0;
+    int x0 = int(mod(fx0, 32.0)), x1 = int(mod(fx0 + 1.0, 32.0));
+    int y0 = int(fy0), y1 = min(y0 + 1, 15);
+    int i00 = y0 * 32 + x0, i10 = y0 * 32 + x1, i01 = y1 * 32 + x0, i11 = y1 * 32 + x1;
+    float v00 = cf.cover_grid[i00 >> 2][i00 & 3], v10 = cf.cover_grid[i10 >> 2][i10 & 3];
+    float v01 = cf.cover_grid[i01 >> 2][i01 & 3], v11 = cf.cover_grid[i11 >> 2][i11 & 3];
+    return mix(mix(v00, v10, fx), mix(v01, v11, fx), fy);
+}
+
 /// How far toward `cf.albedo_deep` the last sample's colour lies, 0..1. Written by
 /// cloud_density(), read by the march one line later.
 ///
@@ -87,6 +111,11 @@ vec3 cloud_domain(vec3 p) {
     return g_center + d * c + cross(k, d) * s_ + k * (dot(k, d) * (1.0 - c));
 }
 
+/// A world-space vector in the deck field's frame (`cf.field_frame`).
+vec3 field_vector(vec3 v) {
+    return vec3(dot(cf.field_frame[0].xyz, v), dot(cf.field_frame[1].xyz, v), dot(cf.field_frame[2].xyz, v));
+}
+
 /// How much a belt at this point raises or lowers the coverage, and which band it is in.
 ///
 /// Latitude about the deck's own pole, banded into alternating belts and zones. `phase` comes
@@ -99,7 +128,7 @@ float cloud_band(vec3 q_centred, out float phase) {
     phase = 0.0;
     if (cf.bands.x <= 0.0) return 1.0;
     float len = max(length(q_centred), 1e-5);
-    float lat = clamp(dot(q_centred / len, g_spin.xyz), -1.0, 1.0);
+    float lat = clamp(dot(q_centred / len, field_vector(g_spin.xyz)), -1.0, 1.0);
     float wave = sin(lat * cf.bands.x * 3.14159265);
     // Sharpness squares the belts off (>1) or softens them into a swell (<1). Signed power, so
     // the shaping is symmetric about the band edge rather than biased to one side.
@@ -195,7 +224,10 @@ vec3 weather_at(vec3 q, vec2 planar, float lod) {
     float field = clamp((mix(m1.r, m2.r, 0.4) - 0.5) * 1.45 + 0.5, 0.0, 1.0);
     // The larger read's low-frequency channel varies the coverage across the sky (~15 km).
     float big = m2.b;
-    float cov = clamp(cf.slab.z + (big - 0.5) * min(cf.slab.z, 1.0 - cf.slab.z), 0.0, 1.0);
+    // The deck's coverage over this region of the ground (`g_cover_factor`), then moved about by
+    // the larger read's slow channel.
+    float base = clamp(cf.slab.z * g_cover_factor, 0.0, 1.0);
+    float cov = clamp(base + (big - 0.5) * min(base, 1.0 - base), 0.0, 1.0);
     // Capped below 1 (so the shape noise carves even the densest column into lumps) until the
     // sky closes over: past ~70% coverage every column fills toward an overcast deck.
     float overcast = smoothstep(0.7, 1.0, cov);
@@ -227,8 +259,11 @@ float cloud_density(vec3 p, float h, float foot, float step_len, bool detail, ou
     // the camera is. A flat world reads it at the absolute position, slid by the wrapped wind
     // offset kept in double precision on the CPU so it never jumps; a planet turns it instead
     // (cloud_domain).
-    vec3 q  = cf.world_frame.w > 0.0 ? cloud_domain(p) - g_center
+    // On a curved world the turned point is carried into the field's own frame, which is where
+    // the storms are given and the belts measured.
+    vec3 q  = cf.world_frame.w > 0.0 ? field_vector(cloud_domain(p) - g_center)
                                      : cloud_domain(p) + g_march_origin;
+    g_cover_factor = cf.world_frame.w > 0.0 ? cover_factor(p - g_center) : 1.0;
     // The cyclones warp the domain before anything reads it, so the shape volume and the
     // weather map spiral together rather than one sliding over the other.
     float storm_lift = cf.world_frame.w > 0.0 ? cloud_storms(q) : 0.0;

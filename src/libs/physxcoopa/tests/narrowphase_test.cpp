@@ -483,3 +483,44 @@ COOPA_TEST(capsule_embedded_under_a_mesh_floor_is_pushed_back_out) {
     ASSERT_FALSE(collision::generate_mesh_contacts(capsule, glm::vec3(3.0f, 0.0f, -0.7f), glm::quat(1, 0, 0, 0),
                                                    mesh_shape, glm::vec3(0.0f), glm::quat(1, 0, 0, 0), off));
 }
+
+/**
+ * A capsule standing BESIDE a closed solid -- a column, a wall -- is behind the solid's far faces
+ * and inside their outline, but it is not under them: they close a solid it is outside of. Only
+ * the near face may touch it. Read as embedded, the far face throws the capsule the solid's whole
+ * thickness sideways, which a character walking through a doorway feels as a teleport into the
+ * jamb.
+ */
+COOPA_TEST(a_capsule_beside_a_closed_box_is_not_held_by_its_far_face) {
+    // A 0.3 m square column 3 m tall, its faces facing out, standing on the origin.
+    const float h = 0.15f;
+    std::vector<glm::vec3> v = {
+        {-h, -h, 0.0f}, {h, -h, 0.0f}, {h, h, 0.0f}, {-h, h, 0.0f},
+        {-h, -h, 3.0f}, {h, -h, 3.0f}, {h, h, 3.0f}, {-h, h, 3.0f},
+    };
+    std::vector<uint32_t> idx = {
+        0, 2, 1, 0, 3, 2,   // bottom (-z)
+        4, 5, 6, 4, 6, 7,   // top (+z)
+        0, 1, 5, 0, 5, 4,   // -y
+        2, 3, 7, 2, 7, 6,   // +y
+        1, 2, 6, 1, 6, 5,   // +x
+        3, 0, 4, 3, 4, 7,   // -x
+    };
+    geometry::TriangleMesh column = geometry::TriangleMesh::from_triangles(v, idx);
+    const collision::Shape mesh_shape = collision::Shape::make_mesh(&column);
+    const collision::Shape capsule = collision::Shape::make_capsule(0.3f, 0.6f);
+
+    // Half a metre clear of the +x face: within the -x face's outline, a long way behind it.
+    collision::ContactManifold clear;
+    ASSERT_FALSE(collision::generate_mesh_contacts(capsule, glm::vec3(0.95f, 0.0f, 1.0f), glm::quat(1, 0, 0, 0),
+                                                   mesh_shape, glm::vec3(0.0f), glm::quat(1, 0, 0, 0), clear));
+
+    // Pressed a couple of centimetres into the +x face: pushed back out along +x, by that much.
+    collision::ContactManifold pressed;
+    ASSERT_TRUE(collision::generate_mesh_contacts(capsule, glm::vec3(0.43f, 0.0f, 1.0f), glm::quat(1, 0, 0, 0),
+                                                  mesh_shape, glm::vec3(0.0f), glm::quat(1, 0, 0, 0), pressed));
+    ASSERT_NEAR(pressed.normal.x, 1.0f, 1e-3f);
+    float deepest = 0.0f;
+    for (uint8_t k = 0; k < pressed.count; ++k) deepest = std::max(deepest, pressed.points[k].penetration);
+    ASSERT_NEAR(deepest, 0.02f, 1e-3f);
+}

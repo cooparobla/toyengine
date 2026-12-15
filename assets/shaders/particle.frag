@@ -357,7 +357,8 @@ void main() {
         vec3  to_p = v_world - camera.camera_pos;
         float dist = length(to_p);
         vec4  fog  = gfx_fog_eval(camera.camera_pos, to_p / max(dist, 1e-6), dist, false, lights.fog,
-                                  lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb);
+                                  lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb,
+                                  lights.world_frame);
         color = color * fog.a + fog.rgb * (1.0 - pc.shading.w);
     }
 

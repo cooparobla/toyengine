@@ -297,7 +297,8 @@ void main() {
         float dist = length(frag_world_pos - camera.camera_pos);
         vec4  fog  = gfx_fog_eval(camera.camera_pos, (frag_world_pos - camera.camera_pos) / max(dist, 1e-6),
                                   dist, false, lights.fog,
-                                  lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb);
+                                  lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb,
+                                  lights.world_frame);
         shaded.rgb = gfx_fog_composite(shaded.rgb, fog);
     }
 

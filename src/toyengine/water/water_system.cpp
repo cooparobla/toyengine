@@ -850,6 +850,7 @@ void WaterSystem::publish_tiles_(coopa::scene::Scene& scene, WaterBody& body, Ti
             auto* mr = object->add_component<MeshRenderer>();
             mr->material = renderer->material;
             mr->affects_reflection_probes = renderer->affects_reflection_probes;
+            mr->blend_order = renderer->blend_order;
             mr->tessellation = renderer->tessellation;
             mr->tessellation_override = renderer->tessellation_override;
             mr->has_tessellation_override = renderer->has_tessellation_override;
@@ -891,6 +892,7 @@ coopa::gfx::engine::components::MeshRenderer* WaterSystem::add_default_renderer_
     r->material.ior                  = 1.33f;
     r->material.refraction_tint      = glm::vec3(0.55f, 0.82f, 0.86f);
     r->affects_reflection_probes     = false;
+    r->blend_order                   = body.blend_order;
     r->scene                         = body.scene;
     // The body's own look, now that there is a renderer to put it on. apply_material_() gives up
     // when the object has none, and for water the renderer is created HERE, after the bake has

@@ -1233,6 +1233,7 @@ bool ToyRenderPipeline::record_transparent_(coopa::gfx::command::CommandBuffer& 
                          // (or particle_state_.quads, for a particle batch)
         glm::vec3 pos;
         bool      is_particle = false;
+        int       group = 0;  // MeshRenderer::blend_order: lower groups draw first
     };
     std::vector<Item> order;
     for (size_t i = 0; i < meshes.renderers.size(); ++i) {
@@ -1240,7 +1241,7 @@ bool ToyRenderPipeline::record_transparent_(coopa::gfx::command::CommandBuffer& 
         if (!meshes.material(i).is_blended()) continue;
         // Sorted on the world-bounds centre, not the object origin: a mesh whose pivot sits
         // at one end would otherwise sort by a point it barely occupies.
-        order.push_back({false, i, meshes.bounds[i].center});
+        order.push_back({false, i, meshes.bounds[i].center, false, meshes.renderers[i]->blend_order});
     }
     for (size_t i = 0; i < sdf_draws.size(); ++i) {
         if (!sdf_draws[i].is_blend) continue;
@@ -1258,6 +1259,7 @@ bool ToyRenderPipeline::record_transparent_(coopa::gfx::command::CommandBuffer& 
     if (order.empty()) return false;
 
     std::stable_sort(order.begin(), order.end(), [&](const Item& a, const Item& b) {
+        if (a.group != b.group) return a.group < b.group;
         glm::vec3 da = a.pos - camera_pos;
         glm::vec3 db = b.pos - camera_pos;
         return glm::dot(da, da) > glm::dot(db, db); // back-to-front (farthest first)

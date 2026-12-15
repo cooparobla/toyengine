@@ -146,7 +146,10 @@ void ToyRenderPipeline::update_lights_(coopa::scene::Scene& scene) {
         ubo.sky_backdrop = glm::vec4(st.backdrop_to, st.backdrop_seed);
         const glm::quat to_world = world_frame_ ? glm::conjugate(glm::quat_cast(frame))
                                                 : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-        ubo.sky_star_frame = glm::vec4(to_world.x, to_world.y, to_world.z, to_world.w);
+        // Then from the world into the backdrop's own frame: identity unless the world turns
+        // under its sky (SkyFrameState::star_turn).
+        const glm::quat to_stars = glm::normalize(st.star_turn) * to_world;
+        ubo.sky_star_frame = glm::vec4(to_stars.x, to_stars.y, to_stars.z, to_stars.w);
     };
 
     if (config_.sky_model == "space" && sky_state_.active) {
@@ -181,7 +184,12 @@ void ToyRenderPipeline::update_lights_(coopa::scene::Scene& scene) {
     ubo.cloud_shadow_layer = glm::vec4(0.0f);
     if (dir && cloud_shadows_active() && glm::length(dir->direction) > 1e-6f) {
         const CloudFrameState& cs = cloud_state_;
-        const float lz = -glm::normalize(dir->direction).z;
+        // How high the light stands: over the plane, or on a curved world over the camera's own
+        // horizon.
+        const glm::vec3 up = world_frame_ && glm::length(frame_cam_pos_ - world_frame_->centre) > 1e-4f
+                                 ? glm::normalize(frame_cam_pos_ - world_frame_->centre)
+                                 : glm::vec3(0.0f, 0.0f, 1.0f);
+        const float lz = glm::dot(up, -glm::normalize(dir->direction));
         const bool flat = cs.type == CloudType::Flat;
         const float lo = flat ? 0.15f : 0.03f, hi = flat ? 0.4f : 0.15f;
         const float k = std::clamp((lz - lo) / (hi - lo), 0.0f, 1.0f);

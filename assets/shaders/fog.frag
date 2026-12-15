@@ -45,6 +45,7 @@ void main() {
 
     float dist = is_sky ? 0.0 : distance(cam, texture(g_position_roughness, in_uv).rgb);
     vec4  fog  = gfx_fog_eval(cam, dir, dist, is_sky, lights.fog,
-                              lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb);
+                              lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb,
+                              lights.world_frame);
     out_color = vec4(fog.rgb, 1.0 - fog.a);
 }

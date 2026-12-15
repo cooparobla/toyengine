@@ -491,9 +491,9 @@ void Engine::sync_cloud_state_(coopa::scene::Scene& scene, const render::SkyFram
     // A project that models a world shape the engine does not finishes the layer here -- early
     // enough that the camera fade below reads the deck it actually wrote. See
     // Engine::set_cloud_state_hook().
-    if (cloud_state_hook_) cloud_state_hook_(scene, sync_->world_frame, dt, cs);
     cs.shadow_strength = std::clamp(c.cloud_shadow_strength, 0.0f, 1.0f);
     cs.shadow_distance = std::max(c.cloud_shadow_distance, 1.0f);
+    if (cloud_state_hook_) cloud_state_hook_(scene, sync_->world_frame, dt, cs);
     cs.flat_size = std::max(c.flat_cloud_size, 0.5f);
     cs.flat_opacity = std::clamp(c.flat_cloud_opacity, 0.0f, 1.0f);
     cs.flat_light_bands = std::max(c.flat_cloud_light_bands, 0.0f);

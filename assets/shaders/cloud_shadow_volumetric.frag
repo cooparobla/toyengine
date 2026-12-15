@@ -1,7 +1,8 @@
 #version 450
 
 // The cloud shadow map for the volumetric clouds (CloudShadowPass): one texel per patch of the
-// layer's base plane over a square around the camera, holding how much of the sun's light gets
+// layer's base plane over a square around the camera (on a curved world, of the plane across the
+// light -- see curved_transmittance()), holding how much of the sun's light gets
 // through the layer above it -- a march toward the light through the same density field the
 // view march draws (sky_cloud_density.glsl, without the detail erosion: its effect on optical
 // depth over the slab is noise). No jitter: the map is smooth and still, so the shadows it casts
@@ -19,24 +20,63 @@ layout(set = 0, binding = 1) uniform sampler3D u_shape;
 layout(set = 0, binding = 2) uniform sampler3D u_detail;   // unread (no detail erosion); the density code declares it
 
 #include "sky_cloud_density.glsl"
+#include "cloud_shadow.glsl"         // cloud_shadow_basis(): the plane a curved world's map lies in
 
 layout(push_constant) uniform ShadowMapParams {
     vec4 map;     // xy = the map's corner (world), z = its side (world m), w = march steps
     vec4 light;   // xyz = unit direction TO the light the scene is lit by, w = the map's resolution (texels)
 } pc;
 
+/// A curved world's map (`cf.world_frame.w > 0`): each texel a line along the light through the
+/// plane across it (cloud_shadow.glsl's cloud_shadow_basis()), and its transmittance through the
+/// deck's shell from where it leaves the shell's base toward the light to where it leaves its top.
+/// Points are camera-relative, in cloud units, as the view march's are.
+float curved_transmittance(float scale, vec3 L) {
+    vec3 e0, e1;
+    cloud_shadow_basis(L, e0, e1);
+    vec2 uv = pc.map.xy + (gl_FragCoord.xy / pc.light.w) * pc.map.z;
+    vec3 B = (e0 * uv.x + e1 * uv.y - cf.camera.xyz) / scale;
+    g_march_origin = cf.camera.xyz / scale;
+    g_center = cf.world_frame.xyz / scale;
+    g_radius = cf.world_frame.w / scale;
+    g_spin = vec4(normalize(cf.spin.xyz), cf.spin.w);
+    float r_in = g_radius + cf.slab.x, r_out = r_in + cf.slab.y;
+    vec3 oc = B - g_center;
+    float b = dot(oc, L);
+    float c2 = dot(oc, oc);
+    float d_out = b * b - (c2 - r_out * r_out);
+    if (d_out <= 0.0) return 1.0;            // the line passes over the deck
+    float t_end = -b + sqrt(d_out);
+    float d_in = b * b - (c2 - r_in * r_in);
+    // Where it leaves the base toward the light; a line that passes over the base meets the deck
+    // only about its lowest point.
+    float t_start = d_in > 0.0 ? -b + sqrt(d_in) : -b;
+    if (t_end <= t_start) return 1.0;
+    // Capped at a few thicknesses for a low sun, as on a flat world.
+    float len = min(t_end - t_start, cf.slab.y * 4.0);
+    int steps = int(pc.map.w);
+    float dl = len / float(steps);
+    float foot = max(pc.map.z / pc.light.w / scale, dl * 0.25);
+    float od = 0.0;
+    for (int i = 0; i < steps; ++i) {
+        vec3 p = B + L * (t_start + dl * (float(i) + 0.5));
+        bool e;
+        od += cloud_density(p, layer_height(p), foot, max(dl, 200.0), false, e) * dl;
+    }
+    return exp(-od * CLOUD_SIGMA);
+}
+
 void main() {
     float scale = cf.look.x;
     vec3 L = pc.light.xyz;
+    if (cf.world_frame.w > 0.0) { out_color = vec4(curved_transmittance(scale, L)); return; }
     if (L.z < 0.02) { out_color = vec4(1.0); return; }
 
     // This texel's point on the layer's base (cloud space), on the same planet-curved shell the
     // view march uses (centred under the camera).
     vec2 xy = (pc.map.xy + (gl_FragCoord.xy / pc.light.w) * pc.map.z) / scale;
     vec3 cam = cf.camera.xyz / scale;
-    // Flat only. A planet's shadows are a sun-orthographic map of the whole deck instead of an
-    // XY square around the camera, and are switched off until that lands -- see
-    // Engine::sync_cloud_state_(). So this keeps the camera-pinned shell it always had.
+    // A flat world: the shell pinned under the camera, as the view march's is.
     g_center = vec3(cam.xy, -ATMO_BOTTOM_R);
     g_radius = ATMO_BOTTOM_R;
     g_spin   = vec4(0.0, 0.0, 1.0, 0.0);

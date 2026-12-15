@@ -171,6 +171,18 @@ void SkyCloudPass::execute(coopa::gfx::command::CommandBuffer& cmd, uint32_t fra
         d.storm[i] = i < storms ? p.storm[static_cast<std::size_t>(i)] : glm::vec4(0.0f);
         d.storm_spin[i] = i < storms ? p.storm_spin[static_cast<std::size_t>(i)] : glm::vec4(0.0f);
     }
+    for (int r = 0; r < 3; ++r) {
+        d.field_frame[r] = glm::vec4(p.field_frame[0][r], p.field_frame[1][r], p.field_frame[2][r], 0.0f);
+    }
+    d.cover_info = glm::vec4(p.cover_grid_live ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+    if (p.cover_grid_live) {
+        for (int r = 0; r < 3; ++r) {
+            d.cover_frame[r] = glm::vec4(p.cover_frame[0][r], p.cover_frame[1][r], p.cover_frame[2][r], 0.0f);
+        }
+        for (uint32_t i = 0; i < kCoverGridVec4s; ++i) {
+            d.cover_grid[i] = glm::vec4(p.cover_grid[4 * i], p.cover_grid[4 * i + 1], p.cover_grid[4 * i + 2], p.cover_grid[4 * i + 3]);
+        }
+    }
     ubos_[slot]->upload(&d, sizeof(d));
     if (!trace) { last_extent_ = glm::uvec2(0u); return; }
     last_extent_ = glm::uvec2(rw, rh);

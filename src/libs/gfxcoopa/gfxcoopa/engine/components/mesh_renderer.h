@@ -448,6 +448,13 @@ public:
     /// dynamic objects rely on SSR alone.
     bool affects_reflection_probes = true;
 
+    /// Which group of the forward BLEND pass this draws in: groups draw in ascending order, each
+    /// farthest first by its bounds' centre. 0 for everything by default. A medium laid over
+    /// what it encloses -- a shell that tints whatever lies inside it by the depth behind it --
+    /// draws after the surfaces inside it by putting THEM in a lower group, since sorting the
+    /// shell by its centre puts it behind every one of them.
+    int blend_order = 0;
+
     /// False keeps this renderer out of every shadow pass (it still receives shadows) -- grass,
     /// small clutter, anything whose shadow costs more than it shows.
     bool cast_shadows = true;

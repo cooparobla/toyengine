@@ -5,6 +5,10 @@
  *        camera -- rebuilt every frame from the same field the clouds are drawn with, so the
  *        shadows move, grow and thin exactly as the clouds do.
  *
+ * On a world that curves (`env::WorldFrame`), the square lies across the LIGHT instead
+ * (place_across_light(), light_basis()): each texel is a line toward the light, holding its
+ * transmittance through the layer's shell, and a point reads the texel its own line falls in.
+ *
  * One kSize^2 R16F target, two fragment stages:
  *   - volumetric (cloud_shadow_volumetric.frag): a march toward the light through the slab over
  *     SkyCloudPass's density field, reading its per-frame CloudFrame buffer;
@@ -92,6 +96,25 @@ public:
      *        its corner snapped to whole texels so the shadows hold still under a moving camera.
      */
     static Placement place(glm::vec2 camera_xy, float side);
+    /**
+     * @brief The plane across the light a curved world's map is drawn in: two unit axes
+     *        perpendicular to `light_to` and to each other. `cloud_shadow.glsl`'s
+     *        `cloud_shadow_basis()` is the same function.
+     */
+    static void light_basis(glm::vec3 light_to, glm::vec3& e0, glm::vec3& e1) {
+        const glm::vec3 ref = std::abs(light_to.z) < 0.9f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+        e0 = glm::normalize(glm::cross(ref, light_to));
+        e1 = glm::cross(light_to, e0);
+    }
+    /**
+     * @brief A curved world's map: `side` metres of the plane across the light (`light_basis()`),
+     *        centred on where the camera falls in it, its corner snapped to whole texels.
+     */
+    static Placement place_across_light(glm::vec3 camera, glm::vec3 light_to, float side) {
+        glm::vec3 e0, e1;
+        light_basis(light_to, e0, e1);
+        return place(glm::vec2(glm::dot(camera, e0), glm::dot(camera, e1)), side);
+    }
 
     /** @brief Renders the map from the volumetric clouds (their CloudFrame for `frame_slot` already uploaded). Outside any render pass. */
     void render_volumetric(coopa::gfx::command::CommandBuffer& cmd, uint32_t frame_slot, const Placement& pl, glm::vec3 light_to) {

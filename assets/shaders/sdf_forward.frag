@@ -131,6 +131,7 @@ void main() {
     // Global fog at the hit's own distance; the opaque scene behind was fogged by FogPass.
     float dist = length(hit.pos - camera.camera_pos);
     vec4  fog  = gfx_fog_eval(camera.camera_pos, (hit.pos - camera.camera_pos) / max(dist, 1e-6), dist, false,
-                              lights.fog, lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb);
+                              lights.fog, lights.sky_zenith.rgb, lights.sky_horizon.rgb, lights.sky_ground.rgb,
+                              lights.world_frame);
     out_color.rgb = gfx_fog_composite(out_color.rgb, fog);
 }

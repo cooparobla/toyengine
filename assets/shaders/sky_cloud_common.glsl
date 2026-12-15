@@ -84,6 +84,15 @@ layout(set = CLOUD_UBO_SET, binding = CLOUD_UBO_BINDING) uniform CloudFrame {
     vec4 storm[4];      // xyz = unit direction from the world's centre to the eye, w = cos(angular radius)
     vec4 storm_spin[4]; // x = swirl at the wall (rad), y = coverage lift, z = eye fraction of the
                         // radius, w = how hard the wall itself is raised over the lift
+    // How much of the coverage survives over each region of a curved world: a factor on it, in a
+    // 32 x 16 grid laid equirectangularly about the grid frame's +Z, fixed to the ground while the
+    // deck turns through it. x of `cover_info` is 1 when it is live; a flat world never sets it.
+    vec4 cover_info;
+    vec4 cover_frame[3];  // the rows of the rotation from a world direction into the grid's frame
+    vec4 cover_grid[128]; // the factors, four a vec4, rows from the south
+    // The rows of the rotation from world space into the frame the deck's field is laid out in,
+    // applied after the deck's turn (identity: the field laid out in the world).
+    vec4 field_frame[3];
 } cf;
 #endif
 

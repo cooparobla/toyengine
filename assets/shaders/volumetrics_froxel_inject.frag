@@ -165,7 +165,7 @@ vec4 vol_froxel_evaluate(vec3 p, vec3 view_dir, float dt) {
         }
         vec2  cloud_uv;
         float cloud_w;
-        cloud_shadow_lookup(u_vol.cloud_shadow, u_vol.cloud_shadow_layer, -u_vol.sun_direction.xyz, p, cloud_uv, cloud_w);
+        cloud_shadow_lookup(u_vol.cloud_shadow, u_vol.cloud_shadow_layer, u_vol.cloud_shadow_frame, -u_vol.sun_direction.xyz, p, cloud_uv, cloud_w);
         if (cloud_w > 0.0) sun_vis *= mix(1.0, textureLod(cloud_shadow_map, cloud_uv, 0.0).r, cloud_w);
         vec3 in_scatter = u_vol.sun_color.rgb * phase * sun_vis;
 

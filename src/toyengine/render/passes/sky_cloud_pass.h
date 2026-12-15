@@ -47,6 +47,7 @@
 
 #include <toyengine/env/world_frame.h>
 #include <toyengine/render/passes/cloud_noise_texture.h>
+#include <toyengine/render/sky_state.h>
 
 namespace toy {
 namespace render {
@@ -61,6 +62,9 @@ public:
     /// How many cyclones one deck may carry. Four is what the UBO holds and what the march can
     /// afford: each live one costs a dot and, inside its own disc, a rotation per sample.
     static constexpr uint32_t kMaxStorms = 4;
+    /// The coverage grid's cells (`CloudFrameState::coverage_grid`), and the vec4s they pack into.
+    static constexpr uint32_t kCoverGridCells = static_cast<uint32_t>(kCloudCoverGridW * kCloudCoverGridH);
+    static constexpr uint32_t kCoverGridVec4s = kCoverGridCells / 4;
 
     static constexpr uint32_t kWeatherSize = 512;
     static constexpr uint32_t kShapeSize = 128;
@@ -106,8 +110,16 @@ public:
         glm::vec4 storms{0.0f};                         ///< x live storm count (0..kMaxStorms)
         glm::vec4 storm[kMaxStorms]{};                  ///< xyz unit direction to the eye, w cos(angular radius)
         glm::vec4 storm_spin[kMaxStorms]{};             ///< x swirl, y lift, z eye fraction, w wall boost
+        /// x 1 when the coverage grid below is live (a curved world that set one), else 0.
+        glm::vec4 cover_info{0.0f};
+        /// The rows of the rotation taking a direction from the world's centre into the grid's frame.
+        glm::vec4 cover_frame[3]{};
+        /// The coverage grid's factors, four a vec4, rows from the south (CloudFrameState::coverage_grid).
+        glm::vec4 cover_grid[kCoverGridVec4s]{};
+        /// The rows of the rotation from world space into the deck field's frame (CloudFrameState::field_frame).
+        glm::vec4 field_frame[3]{glm::vec4(1, 0, 0, 0), glm::vec4(0, 1, 0, 0), glm::vec4(0, 0, 1, 0)};
     };
-    static_assert(sizeof(FrameData) == 512, "SkyCloudPass::FrameData must match sky_cloud_common.glsl's CloudFrame");
+    static_assert(sizeof(FrameData) == 2672, "SkyCloudPass::FrameData must match sky_cloud_common.glsl's CloudFrame");
 
     /// What the pipeline fills each frame (execute() derives the rest).
     struct Params {
@@ -148,6 +160,12 @@ public:
         std::array<glm::vec4, kMaxStorms> storm{};
         std::array<glm::vec4, kMaxStorms> storm_spin{};
         int       storm_count = 0;
+        /// The coverage grid (see CloudFrameState::coverage_grid): live only on a curved world that set one.
+        bool      cover_grid_live = false;
+        glm::mat3 cover_frame{1.0f};
+        std::array<float, kCoverGridCells> cover_grid{};
+        /// World space into the deck field's frame (see CloudFrameState::field_frame).
+        glm::mat3 field_frame{1.0f};
         /// Seeds the weather map. Changing it re-bakes the 512^2 map (a compute dispatch) and
         /// invalidates the temporal history for a frame, so two worlds in one scene can wear
         /// different weather instead of the same pattern at different scales.

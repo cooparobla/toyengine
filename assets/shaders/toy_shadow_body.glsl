@@ -26,7 +26,8 @@
 float calc_cloud_visibility(vec3 world_pos) {
     vec2 uv;
     float w;
-    cloud_shadow_lookup(lights.cloud_shadow, lights.cloud_shadow_layer, normalize(-lights.dir_direction.xyz), world_pos, uv, w);
+    cloud_shadow_lookup(lights.cloud_shadow, lights.cloud_shadow_layer, lights.world_frame,
+                        normalize(-lights.dir_direction.xyz), world_pos, uv, w);
     return w > 0.0 ? mix(1.0, textureLod(cloud_shadow_map, uv, 0.0).r, w) : 1.0;
 }
 

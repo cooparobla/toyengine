@@ -258,5 +258,14 @@ the theme's `bars`/`slots`/`feedback`/`world` sections (`create-ui-theme`).
 A game's own screen derives from `toy::ui::ImmScreen` and registers like any component.
 ## Limits
 
-16 point lights, 8 spot lights, 1 directional; ~4 point + 4 spot shadowed at High; 8 Volumes,
+64 point lights, 8 spot lights, 1 directional; ~4 point + 4 spot shadowed at High; 8 Volumes,
 4 lights scattering into them; `sdf_max_renderers` 64 / `sdf_max_shapes` 512.
+
+Past 16 point or 8 spot lights a frame ranks them by importance -- range over distance times the
+square root of brightness, a fiftieth for one out of view, a quarter more for one that held a
+slot last frame (`render/light_tiles.h`) -- and keeps the best; below that, scene order. Every
+kept point light is binned into a 16 x 9 grid of screen tiles, and the deferred and particle
+passes loop only over the lights in a pixel's tile, so a light's cost is the screen it covers,
+not the whole frame. Shadows go to the best `cast_shadows` lights among the first 16: give
+decorative lamps `cast_shadows: false`, which is also cheaper. A streak particle
+(`render_mode: stretched`) narrower than a pixel is drawn a pixel wide and dimmed by as much.

@@ -47,7 +47,7 @@ layout(set = GFX_WORLD_SET, binding = 0) uniform SurfaceWorldUBO {
     vec4  occl_fallback;  // x fallback height
     vec4  field;          // z cell, w 1 = trench field valid
     ivec4 field_dims;     // x n, yz window min cell index
-    vec4  snow_style;     // x 1 = hard-edged patches, y patch size (m)
+    vec4  snow_style;     // x 1 = hard-edged patches, y patch size (m), z rain 0..1
     vec4  wind_gust;      // x gust strength, y gust clock (s), z LAST frame's gust clock, w LAST
                           // frame's renderer clock -- gfx_world_wind_at(), gfx_world_time()
     ivec4 terrain_count;  // x heightmap terrains in use, y local env sources in use
@@ -55,6 +55,7 @@ layout(set = GFX_WORLD_SET, binding = 0) uniform SurfaceWorldUBO {
     // Appended AFTER terrain[] to match SurfaceWorldUBO: inserting ahead of it would shift
     // every terrain offset.
     GfxEnvSource env[8];
+    vec4  world_frame;    // xyz the centre the world curves about, w its radius; w <= 0 flat
 } gfx_world;
 
 layout(std430, set = GFX_WORLD_SET, binding = 1) readonly buffer GfxOcclusionHeights { float gfx_occl_heights[]; };
@@ -172,6 +173,19 @@ float gfx_env_turbulence_at(vec3 p) {
     float combined = added + strongest;
     return clamp(mix(combined, over, over_w), 0.0, 1.0);
 }
+
+/// Which way is up at world position p: away from the world's centre on a world whose up is not
+/// +Z (gfx_world.world_frame), +Z on the flat world. Every wet and snowy surface tests against it.
+vec3 gfx_world_up(vec3 p) {
+    if (gfx_world.world_frame.w <= 0.0) return vec3(0.0, 0.0, 1.0);
+    vec3 d = p - gfx_world.world_frame.xyz;
+    float len = length(d);
+    return len > 1e-4 ? d / len : vec3(0.0, 0.0, 1.0);
+}
+
+/// How hard rain is falling now, 0..1 -- what ripples standing water. Wetness is how wet the
+/// ground already IS; this is whether more is landing on it.
+float gfx_world_rain() { return clamp(gfx_world.snow_style.z, 0.0, 1.0); }
 
 /// Surface wetness at p, 0..1: the weather's (gfx_world.snow.z) plus every local source's.
 float gfx_env_wetness_at(vec3 p) {

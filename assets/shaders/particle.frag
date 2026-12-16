@@ -306,9 +306,14 @@ void main() {
             if (shadows) vis = 1.0 - particle_dir_shadow(v_world);
             light += lights.dir_color.rgb * lights.dir_direction.w * (wrap + glow) * vis;
         }
-        uint num_points = min(lights.light_counts.y, 16u);
-        for (uint i = 0u; i < num_points; ++i) {
-            PointLight pl = lights.point_lights[i];
+        // Only the point lights binned into this fragment's screen tile (gfx_point_tile_bits()).
+        uvec2 point_bits = gfx_point_tile_bits(gl_FragCoord.xy * pc.depth.zw);
+        for (uint word = 0u; word < 2u; ++word) {
+        uint point_mask = word == 0u ? point_bits.x : point_bits.y;
+        while (point_mask != 0u) {
+            uint i = uint(findLSB(point_mask)) + 32u * word;
+            point_mask &= point_mask - 1u;
+            PointLight pl = gfx_point_light(i);
             vec3 to_l = pl.position_range.xyz - v_world;
             float dist = length(to_l);
             float range = pl.position_range.w;
@@ -324,6 +329,7 @@ void main() {
             float vis = (shadows && pl.attenuation.w > 0.5) ? 1.0 - calc_local_shadow(pl.attenuation.w, v_world, L, L) : 1.0;
             light += pl.color_intensity.rgb * (pl.color_intensity.w * 0.08) * atten * vis *
                      (toon(wrap, bands) + scatter_k * HG(dot(-V, L)));
+        }
         }
         uint num_spots = min(lights.light_counts.z, 8u);
         for (uint i = 0u; i < num_spots; ++i) {

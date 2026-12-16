@@ -185,6 +185,16 @@ public:
     static void sync_material(WaterBody& body);
 
     /**
+     * @brief Writes a body's look -- its waves, foam, ripples and clarity -- into its material
+     *        and every render tile's, as a scene load does. For gameplay that changes a body's
+     *        `waves`, `foam_amount` or `ripple_strength` at runtime: the waves are displaced in
+     *        the shader, so nothing is rebaked. A body's tiles are culled by the waves it was
+     *        baked with (`wind_waves_max()` over its `wind_response`), so a body that will be
+     *        driven far above its authored waves should carry a `wind_response` to match.
+     */
+    static void refresh_material(WaterBody& body) { apply_material_(body); }
+
+    /**
      * @brief Re-reads the scene's WaterBody list. sample()/underwater_at() walk the list taken at
      *        the last execute(); anything that may destroy or rebuild water objects between then
      *        and a query (the editor applies its edits after Scene::update()) must refresh first,

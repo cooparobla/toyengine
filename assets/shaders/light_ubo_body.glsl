@@ -172,7 +172,42 @@ layout(set = 1, binding = 0) uniform LightUBO {
     // quaternion (xyz, w) taking a direction from sky_sun's frame back to WORLD space, where the
     // stars are fixed. Identity on a flat +Z-up world.
     vec4 sky_star_frame;
+
+    // Point lights past the first 16, and the screen tiles each live point light reaches --
+    // appended per light_data.h's append-only rule (LightUBO::point_ext_info's doc). A light's
+    // global index i is point_lights[i] below 16 and point_lights_ext[i - 16] past it.
+    uvec4 point_ext_info;            // x = live lights in point_lights_ext, y/z = tile cols/rows,
+                                     // w = 1 when point_tile_masks is valid
+    PointLight point_lights_ext[48];
+    uvec4 point_tile_masks[72];      // two tiles a uvec4: xy even tile, zw odd; x/z lights 0..31
 } lights;
+
+/// Every live point light this frame: the first 16 plus the appended ones.
+uint gfx_point_light_count() {
+    uint base = min(lights.light_counts.y, 16u);
+    return base + (base == 16u ? min(lights.point_ext_info.x, 48u) : 0u);
+}
+
+/// Point light `i` of gfx_point_light_count(), by its global index.
+PointLight gfx_point_light(uint i) {
+    return i < 16u ? lights.point_lights[i] : lights.point_lights_ext[i - 16u];
+}
+
+/// The point lights that can reach the screen tile under `uv` (0..1, y down), as a 64-bit mask
+/// over global indices: x lights 0..31, y lights 32..63. Every live light when no grid is set.
+uvec2 gfx_point_tile_bits(vec2 uv) {
+    uint n = gfx_point_light_count();
+    if (lights.point_ext_info.w == 0u) {
+        uint lo = n >= 32u ? 0xFFFFFFFFu : ((1u << n) - 1u);
+        uint hi = n >= 64u ? 0xFFFFFFFFu : (n > 32u ? ((1u << (n - 32u)) - 1u) : 0u);
+        return uvec2(lo, hi);
+    }
+    uvec2 grid = lights.point_ext_info.yz;
+    uvec2 cell = uvec2(clamp(ivec2(uv * vec2(grid)), ivec2(0), ivec2(grid) - 1));
+    uint t = cell.y * grid.x + cell.x;
+    uvec4 w = lights.point_tile_masks[t >> 1u];
+    return (t & 1u) == 0u ? w.xy : w.zw;
+}
 
 /**
  * How much of the directional light survives the occluder spheres at `world_pos`.

@@ -80,7 +80,14 @@ three groups below.
 
 **Scene** (`record_scene_()`):
 
-1. Directional shadow levels, then the local-light shadow atlas: every `cast_shadows` point
+1. Lights: past the LightUBO's 16 point or 8 spot lights, the frame's lights are ranked by
+   importance (`rank_lights_()`, `light_tiles.h`) before the arrays truncate them. Up to 64
+   point lights reach the shaders -- 16 in `point_lights[]`, the rest in the appended
+   `point_lights_ext[]` -- each binned into a 16 x 9 screen-tile grid
+   (`LightUBO::point_tile_masks`), which the deferred lighting and particle passes loop over
+   instead of every light.
+
+   Directional shadow levels, then the local-light shadow atlas: every `cast_shadows` point
    and spot light competing for a slot by screen importance (point lights as six guard-banded
    tiles), with static casters cached per light (`record_local_shadows_()`).
 

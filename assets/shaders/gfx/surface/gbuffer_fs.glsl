@@ -200,9 +200,10 @@ void main() {
 #ifndef GFX_SURFACE_NO_WET
     if ((material.surface_ext.z & 2u) != 0u &&
         (gfx_world.snow.z > 0.0 || gfx_world.terrain_count.y > 0)) {
-        // Puddles flatten the normal toward world +Z, which is only true of up-facing ground;
-        // both terrain callers gate it on flatness and so must this one, or walls turn to glass.
-        gfx_wet_apply(s, geo_n, smoothstep(0.96, 0.995, geo_n.z));
+        // Puddles flatten the normal toward the world's up (gfx_world_up()), which is only true
+        // of up-facing ground; both terrain callers gate it on flatness and so must this one, or
+        // walls turn to glass.
+        gfx_wet_apply(s, geo_n, smoothstep(0.96, 0.995, dot(geo_n, gfx_world_up(s.position_ws))));
     }
 #endif
 

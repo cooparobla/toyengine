@@ -1343,6 +1343,19 @@ private:
     void update_lights_(coopa::scene::Scene& scene);
 
     /**
+     * @brief Orders this frame's point and spot lights by importance (light_tiles.h).
+     *
+     * Only a list longer than the LightUBO holds of its kind is reordered, so a scene within the
+     * budget keeps its scene order and its shadow tiles their places. A light that held a slot
+     * last frame scores a quarter more, so two lights near the cut do not trade places every
+     * frame. Must run after snapshot_scene_() and before update_lights_().
+     *
+     * @param cam_pos The main camera's world position.
+     * @param view_proj The main camera's unjittered projection * view.
+     */
+    void rank_lights_(const glm::vec3& cam_pos, const glm::mat4& view_proj);
+
+    /**
      * @brief Writes this frame's directional cascade matrices and shadow parameters into the
      *        current slot's LightUBO.
      *
@@ -2235,6 +2248,10 @@ private:
     std::unordered_map<const void*, LocalCacheEntry> local_cache_;
     /** Lights that held a shadow last frame -- a small score bonus keeps the choice stable. */
     std::unordered_set<const void*> local_selected_prev_;
+    /** Point and spot lights that held a LightUBO slot last frame (rank_lights_()). */
+    std::unordered_set<const void*> light_ranked_prev_;
+    /** The main camera's unjittered projection * view this frame: the point-light tile grid. */
+    glm::mat4 frame_light_vp_{1.0f};
     /** Consecutive frames each renderer has not moved; static-cache eligibility. */
     std::unordered_map<const coopa::gfx::engine::components::MeshRenderer*, uint32_t> still_frames_;
     /** Surface shaders with their own shadow vertex stage (possibly animated). */

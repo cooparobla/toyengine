@@ -215,9 +215,9 @@ vec4 toy_forward_shade(vec3 world_pos, vec3 N, vec3 camera_pos, mat4 view, mat4 
         }
     }
 
-    uint num_points = min(lights.light_counts.y, 16u);
+    uint num_points = gfx_point_light_count();
     for (uint i = 0u; i < num_points; ++i) {
-        PointLight pl = lights.point_lights[i];
+        PointLight pl = gfx_point_light(i);
         vec3 frag_to_light = pl.position_range.xyz - world_pos;
         float dist = length(frag_to_light);
         float range = pl.position_range.w;

@@ -58,7 +58,8 @@ struct alignas(16) ForwardGlobals {
     /// else 0. Water on a curved world has no world "below" to test per fragment -- its surface is a
     /// sphere -- so water_surface.glsl reads this instead of comparing world Z.
     /// y = how strongly open water varies over hundreds of metres once its own waves no
-    /// longer resolve (render water_open_variation); zw spare.
+    /// longer resolve (render water_open_variation); z = how hard rain is falling on it, 0..1
+    /// (SurfaceFrameState::rain), which rings it; w spare.
     glm::vec4  water_view = glm::vec4(0.0f);
     /// Two vec4 per ring: [2i] = (x, y, age seconds, strength), [2i+1] = (start radius, 0, 0, 0).
     glm::vec4  water_ripples[2 * kMaxWaterRipples] = {};

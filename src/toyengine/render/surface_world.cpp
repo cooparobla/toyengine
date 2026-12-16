@@ -1,5 +1,7 @@
 #include <toyengine/render/surface_world.h>
 
+#include <algorithm>
+
 #include <gfxcoopa/core/device.h>
 #include <gfxcoopa/memory/allocator.h>
 #include <gfxcoopa/memory/buffer.h>
@@ -65,7 +67,9 @@ void SurfaceWorldData::upload(uint32_t frame_slot, const SurfaceFrameState& s, c
         u.occl_dims = glm::ivec4(s.occl_nx, s.occl_ny, 0, 0);
     }
     u.occl_fallback = glm::vec4(s.occl_fallback, 0.0f, 0.0f, 0.0f);
-    u.snow_style = glm::vec4(s.snow_patch_hard ? 1.0f : 0.0f, std::max(s.snow_patch_size, 0.1f), 0.0f, 0.0f);
+    u.snow_style = glm::vec4(s.snow_patch_hard ? 1.0f : 0.0f, std::max(s.snow_patch_size, 0.1f),
+                             std::clamp(s.rain, 0.0f, 1.0f), 0.0f);
+    u.world_frame = s.world_frame;
     const bool trench_ok = s.trench_words && s.trench_n > 0 &&
                            static_cast<uint32_t>(s.trench_n) * static_cast<uint32_t>(s.trench_n) / 2u <= kMaxTrenchWords;
     if (trench_ok) {

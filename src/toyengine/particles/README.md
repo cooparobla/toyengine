@@ -237,8 +237,12 @@ The render prep column includes back-to-front sorting, which is a linear-time ra
 - **GPU.** One draw per system. Cost is fill-rate: big, overlapping smoke quads are the expensive
   part, as in any engine.
   - Unlit sprites (`lit: 0`) skip the lighting loop entirely.
-  - Lit ones loop over the sun, up to 16 point lights and 8 spot lights per pixel. Shadows add one
-    sun tap, plus a PCF lookup per shadowed lamp in range.
+  - Lit ones loop over the sun, the point lights binned into the pixel's screen tile (of up to
+    64; see `render/light_tiles.h`) and 8 spot lights per pixel. Shadows add one sun tap, plus a
+    PCF lookup per shadowed lamp in range.
+  - A stretched streak narrower than a pixel is widened to one and its alpha scaled by the
+    width it had, so fine rain stays a faint line at any distance instead of breaking into
+    dashes.
   - A `reactive` batch draws a second time into the TAA mask. That pass is coverage only, with no
     lighting, and runs only with `aa_mode: taa`.
 - **Culling.** Systems outside the camera frustum, or past `max_draw_distance`, are not prepared or

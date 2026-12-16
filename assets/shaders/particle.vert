@@ -66,6 +66,7 @@ void main() {
     vec3 up    = cam_up;
     vec3 nrm   = cam_back;
     bool rotate_in_plane = true;
+    float thin = 1.0;   // a stretched quad's coverage once widened to a pixel (see below)
 
     if (mode == MODE_STRETCHED) {
         // Long axis along the velocity, the short one across it facing the camera. The quad is
@@ -83,6 +84,17 @@ void main() {
         half_w = 0.5 * size * pc.shape.w * 0.5;
         P -= dir * max(half_h - 0.5 * size, 0.0);
         rotate_in_plane = false;
+        // A streak is never drawn narrower than a pixel: it is widened to one and dimmed by as
+        // much, so a fine streak stays one faint line at any distance instead of breaking into
+        // dashes that crawl as it falls.
+        if (pc.misc.w > 0.5 && pc.depth.w > 0.0) {
+            float d = max(-(camera.view * vec4(P, 1.0)).z, 1e-3);
+            float px = 2.0 * half_w * camera.proj[1][1] * 0.5 / (pc.depth.w * d);
+            if (px < 1.0 && px > 0.0) {
+                half_w /= px;
+                thin = px;
+            }
+        }
     } else if (mode == MODE_HORIZONTAL) {
         right = vec3(1.0, 0.0, 0.0);
         up    = vec3(0.0, 1.0, 0.0);
@@ -121,7 +133,7 @@ void main() {
     if (dot(nrm, camera.camera_pos - world) < 0.0) nrm = -nrm;
 
     v_uv     = c;
-    v_color  = i_color;
+    v_color  = vec4(i_color.rgb, i_color.a * thin);
     v_world  = world;
     v_misc   = vec4(i_misc.xyz, -view_pos.z);
     v_right  = right;

@@ -74,6 +74,78 @@ float hg(float g, float c) {
     return (1.0 - g2) / (4.0 * SKY_PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
 }
 
+// The light a crossing of the layer is lit by, evaluated once at `mid`, the middle of that
+// crossing: the sun through the atmosphere and the layer, the moon and the ambient fill.
+// `r_in` / `r_out` are the layer's inner and outer radii, `scale` world metres per cloud metre.
+void crossing_light(vec3 mid, vec3 L, float scale, float r_in, float r_out, out vec3 sun_light,
+                    out vec3 moon_light, out vec3 amb_top, out vec3 amb_bottom) {
+    // Sunlight arriving at the layer: through the atmosphere from the layer's mid height.
+    SkyAtmosphere atmo;
+    // ATMO_BOTTOM_R, never g_radius: this is the transmittance table's own bottom radius in km.
+    // A small world's 122-unit radius here would index the LUT far outside the domain it was
+    // built over and the deck's sunlight would be garbage. The layer's real altitude still
+    // reaches the lookup through `mid_r` below, which is what physically matters.
+    atmo.ozone.w = ATMO_BOTTOM_R * 0.001;
+    atmo.ground.w = atmo.ozone.w + 100.0;
+    vec3 up = normalize(mid - g_center);
+    // The layer's real height (world metres) in the atmosphere, whatever its scale.
+    float mid_r = atmo.ozone.w + (cf.slab.x + 0.5 * cf.slab.y) * scale * 0.001;
+    // The physical sky colours the light above the atmosphere by the air below the layer; under
+    // the gradient sky light_color is the scene's light as it already reaches the ground.
+    sun_light = cf.light_color.rgb;
+    if (cf.look.z > 0.5) sun_light *= sky_transmittance(u_transmittance, atmo, mid_r, dot(up, L));
+    float mu = dot(up, L);
+    moon_light = vec3(0.0);
+    if (cf.world_frame.w > 0.0) {
+        // The deck wraps a real globe, so "how far does sunlight travel through it" is a chord,
+        // and "is it day here" is the planet's own terminator -- the two things the flat path
+        // below can only approximate.
+        bool  blocked;
+        float airmass = gfx_world_airmass(length(mid - g_center), mu, r_in, r_out, blocked);
+        float day = gfx_world_day(up, L);
+        // Same shoulder constant as the flat path: airmass is 1 overhead, exactly as 1/mu was.
+        sun_light *= blocked ? 0.0 : day * exp(-cf.slab.z * cf.slab.w * 0.3 * max(airmass - 1.5, 0.0));
+
+        // The moon. Opposite the sun, so the direction toward it is -L, and the phase function
+        // is the sun's evaluated at -cos_t. No shadow march: it is a dim fill, and a second
+        // 5-step march per sample to self-shadow it would not be visible. `sky_extra.z` is
+        // `SkyState::night_floor`, so wherever that is 0 this term costs nothing.
+        moon_light = lights.sky_moonlight_tint.rgb * lights.sky_extra.z * (1.0 - day);
+
+        // Ambient from the planet's OWN atmosphere, blended across the same terminator: blue
+        // overhead at noon, moonlit at night. The scene's sky_zenith family cannot serve here --
+        // under `sky_model: space` it is the near-black STAR backdrop, which leaves the day side
+        // lit by direct sun alone (hence its hard white look) and the night side at nothing.
+        vec3 fill = mix(cf.night_fill.rgb, cf.day_fill.rgb, day);
+        amb_top    = fill;
+        amb_bottom = fill * 0.6;      // less sky reaches a cloud's underside
+    } else {
+        if (mu < -0.2) sun_light = vec3(0.0);
+        // A low sun crosses the deck sideways, through many other clouds the shadow march never
+        // reaches: attenuate it by the deck's expected transmittance along that slanted path
+        // (coverage x path length in layer thicknesses). Without it a sunset deck is lit as if
+        // each cloud stood alone -- uniformly glowing, and bright enough to crush the exposure.
+        float slant = max(1.0 / max(mu, 0.03) - 1.5, 0.0);
+        sun_light *= exp(-cf.slab.z * cf.slab.w * 0.3 * slant);
+        // Ambient: the sky dome above (the CPU's matched zenith colour) and darker light from below.
+        amb_top = lights.sky_zenith.rgb * 0.9 + lights.sky_horizon.rgb * 0.3;
+        amb_bottom = lights.sky_horizon.rgb * 0.2 + lights.sky_ground.rgb * 0.6;
+    }
+
+    // An ECLIPSE: another body standing between this deck and the light. Solved as geometry
+    // rather than with a map (`toy_dir_occlusion()`, light_ubo_body.glsl) because the sphere
+    // doing the covering is an orbit away -- thousands of units outside any cascade's reach.
+    //
+    // The surface below the deck already reads this term. Without it here the deck stays lit
+    // white over a blacked-out world: a lid left on while everything under it goes out.
+    //
+    // ONCE PER CROSSING, at its midpoint, rather than once per sample: an umbra is hundreds
+    // of kilometres across against a march a few tens long, so it is uniform over the chord and
+    // a per-sample call would buy nothing for four occluders x up to eighty samples. On a flat
+    // world no occluders are ever published and this returns 1.0 on its first compare.
+    sun_light *= toy_dir_occlusion((mid + g_march_origin) * scale, L);
+}
+
 void main() {
     // This frame's traced pixel of the 2x2 block this invocation covers.
     ivec2 q = ivec2(gl_FragCoord.xy);
@@ -217,77 +289,15 @@ void main() {
     float phase2 = mix(hg(0.2, cos_t), hg(-0.1, cos_t), 0.35);
     float phase3 = 1.0 / (4.0 * SKY_PI);
 
-    // Sunlight arriving at the layer: through the atmosphere from the layer's mid height.
-    SkyAtmosphere atmo;
-    // ATMO_BOTTOM_R, never g_radius: this is the transmittance table's own bottom radius in km.
-    // A small world's 122-unit radius here would index the LUT far outside the domain it was
-    // built over and the deck's sunlight would be garbage. The layer's real altitude still
-    // reaches the lookup through `mid_r` below, which is what physically matters.
-    atmo.ozone.w = ATMO_BOTTOM_R * 0.001;
-    atmo.ground.w = atmo.ozone.w + 100.0;
-    // Lit once a ray, at the middle of its path through the layer -- of the longer of its two
-    // crossings where it has two, which is where most of its cloud is.
-    float t_mid = 0.5 * (t_start + t_end);
-    if (gap1 > gap0) t_mid = (t_end - gap1) > (gap0 - t_start) ? 0.5 * (gap1 + t_end) : 0.5 * (t_start + gap0);
-    vec3 mid = ro + rd * t_mid;
-    vec3 up = normalize(mid - g_center);
-    // The layer's real height (world metres) in the atmosphere, whatever its scale.
-    float mid_r = atmo.ozone.w + (cf.slab.x + 0.5 * cf.slab.y) * scale * 0.001;
-    // The physical sky colours the light above the atmosphere by the air below the layer; under
-    // the gradient sky light_color is the scene's light as it already reaches the ground.
-    vec3 sun_light = cf.light_color.rgb;
-    if (cf.look.z > 0.5) sun_light *= sky_transmittance(u_transmittance, atmo, mid_r, dot(up, L));
-    float mu = dot(up, L);
-    vec3  moon_light = vec3(0.0);
-    vec3  amb_top, amb_bottom;
-    if (cf.world_frame.w > 0.0) {
-        // The deck wraps a real globe, so "how far does sunlight travel through it" is a chord,
-        // and "is it day here" is the planet's own terminator -- the two things the flat path
-        // below can only approximate.
-        bool  blocked;
-        float airmass = gfx_world_airmass(length(mid - g_center), mu, r_in, r_out, blocked);
-        float day = gfx_world_day(up, L);
-        // Same shoulder constant as the flat path: airmass is 1 overhead, exactly as 1/mu was.
-        sun_light *= blocked ? 0.0 : day * exp(-cf.slab.z * cf.slab.w * 0.3 * max(airmass - 1.5, 0.0));
-
-        // The moon. Opposite the sun, so the direction toward it is -L, and the phase function
-        // is the sun's evaluated at -cos_t. No shadow march: it is a dim fill, and a second
-        // 5-step march per sample to self-shadow it would not be visible. `sky_extra.z` is
-        // `SkyState::night_floor`, so wherever that is 0 this term costs nothing.
-        moon_light = lights.sky_moonlight_tint.rgb * lights.sky_extra.z * (1.0 - day);
-
-        // Ambient from the planet's OWN atmosphere, blended across the same terminator: blue
-        // overhead at noon, moonlit at night. The scene's sky_zenith family cannot serve here --
-        // under `sky_model: space` it is the near-black STAR backdrop, which leaves the day side
-        // lit by direct sun alone (hence its hard white look) and the night side at nothing.
-        vec3 fill = mix(cf.night_fill.rgb, cf.day_fill.rgb, day);
-        amb_top    = fill;
-        amb_bottom = fill * 0.6;      // less sky reaches a cloud's underside
-    } else {
-        if (mu < -0.2) sun_light = vec3(0.0);
-        // A low sun crosses the deck sideways, through many other clouds the shadow march never
-        // reaches: attenuate it by the deck's expected transmittance along that slanted path
-        // (coverage x path length in layer thicknesses). Without it a sunset deck is lit as if
-        // each cloud stood alone -- uniformly glowing, and bright enough to crush the exposure.
-        float slant = max(1.0 / max(mu, 0.03) - 1.5, 0.0);
-        sun_light *= exp(-cf.slab.z * cf.slab.w * 0.3 * slant);
-        // Ambient: the sky dome above (the CPU's matched zenith colour) and darker light from below.
-        amb_top = lights.sky_zenith.rgb * 0.9 + lights.sky_horizon.rgb * 0.3;
-        amb_bottom = lights.sky_horizon.rgb * 0.2 + lights.sky_ground.rgb * 0.6;
-    }
-
-    // An ECLIPSE: another body standing between this deck and the light. Solved as geometry
-    // rather than with a map (`toy_dir_occlusion()`, light_ubo_body.glsl) because the sphere
-    // doing the covering is an orbit away -- thousands of units outside any cascade's reach.
-    //
-    // The surface below the deck already reads this term. Without it here the deck stays lit
-    // white over a blacked-out world: a lid left on while everything under it goes out.
-    //
-    // ONCE PER RAY, at the chord's midpoint, rather than once per sample: an umbra is hundreds
-    // of kilometres across against a march a few tens long, so it is uniform over the chord and
-    // a per-sample call would buy nothing for four occluders x up to eighty samples. On a flat
-    // world no occluders are ever published and this returns 1.0 on its first compare.
-    sun_light *= toy_dir_occlusion((mid + g_march_origin) * scale, L);
+    // Each crossing of the layer is lit at its own middle. A ray that goes under a layer wrapped
+    // round a world and comes up through it again crosses it twice, up to a world's width apart:
+    // the far crossing can be on the night side or in the world's shadow while the near one is in
+    // full sun. One light for both gives the near clouds along the limb the far side's dim,
+    // ambient light, which shows their tops' structure as a grey cobbled texture that ends
+    // sharply at the ground's silhouette, where the far crossing does.
+    vec3 sun_light, moon_light, amb_top, amb_bottom;
+    float t_mid = gap1 > gap0 ? 0.5 * (t_start + gap0) : 0.5 * (t_start + t_end);
+    crossing_light(ro + rd * t_mid, L, scale, r_in, r_out, sun_light, moon_light, amb_top, amb_bottom);
 
     // The moon's phase, the sun's lobes seen from the opposite side (see moon_light above).
     float moon_phase = mix(hg(0.3, -cos_t), hg(-0.2, -cos_t), 0.3);
@@ -307,6 +317,8 @@ void main() {
             t = gap1 + fract(jitter + 0.5) * dt0;
             stride = dt0;
             fine_until = -1.0;
+            crossing_light(ro + rd * (0.5 * (gap1 + t_end)), L, scale, r_in, r_out, sun_light,
+                           moon_light, amb_top, amb_bottom);
             continue;
         }
         float dt = dt0 * (1.0 + (t - t_start) / 6000.0);

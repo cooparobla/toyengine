@@ -1544,8 +1544,10 @@ void ToyRenderPipeline::fill_forward_globals_(ForwardGlobals& g) const {
     // water does -- it reads this instead (see water_surface.glsl's underside branch).
     // y: how strongly open water varies over hundreds of metres (render water_open_variation),
     // which only a local-frame body reads -- see water_surface.glsl's far-footprint block.
+    // z: how hard rain falls on the water, from the same surface state the ground is wetted by.
     g.water_view = glm::vec4(water_state_.underwater ? 1.0f : 0.0f,
-                             std::max(config_.water_open_variation, 0.0f), 0.0f, 0.0f);
+                             std::max(config_.water_open_variation, 0.0f),
+                             std::clamp(surface_state_.rain, 0.0f, 1.0f), 0.0f);
 }
 
 passes::ParticlePass::PushConstants ToyRenderPipeline::particle_push_constants_(const ParticleDrawBatch& b) const {

@@ -25,6 +25,19 @@ namespace data {
 
 static constexpr uint32_t MAX_POINT_LIGHTS = 16;
 static constexpr uint32_t MAX_SPOT_LIGHTS  = 8;
+/** @brief Point lights past MAX_POINT_LIGHTS, carried in the appended LightUBO::point_lights_ext.
+ *
+ *  point_lights[] sits mid-struct and is frozen at 16 for the same reason MAX_DIR_CASCADES is;
+ *  the rest of the budget is appended. A light's GLOBAL index runs 0..MAX_ALL_POINT_LIGHTS-1:
+ *  below 16 it is point_lights[i], past it point_lights_ext[i - 16]. */
+static constexpr uint32_t MAX_EXTRA_POINT_LIGHTS = 48;
+/** @brief Every point light one frame can shade: 64, so one light is one bit of a uvec2 mask. */
+static constexpr uint32_t MAX_ALL_POINT_LIGHTS = MAX_POINT_LIGHTS + MAX_EXTRA_POINT_LIGHTS;
+/** @brief The coarse screen grid point lights are binned into (LightUBO::point_tile_masks). */
+static constexpr uint32_t LIGHT_TILE_COLS = 16;
+static constexpr uint32_t LIGHT_TILE_ROWS = 9;
+/** @brief uvec4s of tile mask: each holds two tiles' 64-bit masks (xy the even tile, zw the odd). */
+static constexpr uint32_t LIGHT_TILE_WORDS = (LIGHT_TILE_COLS * LIGHT_TILE_ROWS + 1) / 2;
 /** Cascades the directional shadow atlas can hold. 4 fills a 2x2 tile grid exactly;
  *  the limit is the grid, not the UBO -- see LightUBO::dir_cascade_matrix. */
 static constexpr uint32_t MAX_DIR_CASCADES = 4;
@@ -430,6 +443,24 @@ struct alignas(16) LightUBO {
     glm::vec4 sky_star_frame = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f); /**< A unit quaternion (xyz, w)
                                         taking a direction from sky_sun's frame to WORLD space.
                                         Identity (the default) on a flat +Z-up world. */
+
+    // --- Point lights past the first 16, and the screen tiles they touch ---
+    // Appended last per the append-only rule. A frame with more than MAX_POINT_LIGHTS ranks its
+    // lights by importance (ToyRenderPipeline::rank_lights_()), fills point_lights[] with the
+    // first 16 and this block with the next MAX_EXTRA_POINT_LIGHTS. A consumer whose block stops
+    // before here shades the 16 most important.
+    //
+    // point_tile_masks bins every live point light (global index, see MAX_EXTRA_POINT_LIGHTS)
+    // into a LIGHT_TILE_COLS x LIGHT_TILE_ROWS grid over the main camera's screen, by a
+    // conservative projection of its range sphere, so a full-screen pass loops only over the
+    // lights that can reach a pixel's tile. Tile t = row * LIGHT_TILE_COLS + col (row 0 at the
+    // top, uv.y = 0); its mask is point_tile_masks[t / 2].xy for an even t and .zw for an odd
+    // one, x/z holding lights 0..31 and y/w lights 32..63.
+    glm::uvec4    point_ext_info = glm::uvec4(0u); /**< x = live lights in point_lights_ext, y/z =
+                                        tile columns/rows, w = 1 when point_tile_masks is valid
+                                        (0: every live light touches every tile). */
+    PointLightGPU point_lights_ext[MAX_EXTRA_POINT_LIGHTS];
+    glm::uvec4    point_tile_masks[LIGHT_TILE_WORDS] = {};
 };
 
 // Pins the offset of sky_zenith -- where a shader LightUBO prefix with no spot support
@@ -486,6 +517,14 @@ static_assert(offsetof(LightUBO, sky_reflected_info) ==
 static_assert(offsetof(LightUBO, sky_star_frame) ==
                   offsetof(LightUBO, sky_reflected_colors) + sizeof(glm::vec4) * MAX_SKY_REFLECTED,
     "LightUBO::sky_star_frame must immediately follow sky_reflected_colors (append-only rule).");
+static_assert(offsetof(LightUBO, point_ext_info) == offsetof(LightUBO, sky_star_frame) + sizeof(glm::vec4),
+    "LightUBO's extended point-light block must immediately follow sky_star_frame (append-only rule).");
+static_assert(offsetof(LightUBO, point_tile_masks) ==
+                  offsetof(LightUBO, point_lights_ext) + sizeof(PointLightGPU) * MAX_EXTRA_POINT_LIGHTS,
+    "LightUBO::point_tile_masks must immediately follow point_lights_ext.");
+static_assert(sizeof(LightUBO) <= 16384,
+    "LightUBO outgrew the 16 KB maxUniformBufferRange every Vulkan device guarantees.");
+static_assert(MAX_ALL_POINT_LIGHTS == 64, "the tile masks carry one bit a light in a uvec2.");
 static_assert(offsetof(LightUBO, sky_reflected_colors) ==
                   offsetof(LightUBO, sky_reflected_info) +
                       sizeof(glm::vec4) * (1 + MAX_SKY_REFLECTED),

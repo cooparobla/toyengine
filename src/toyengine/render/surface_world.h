@@ -121,6 +121,10 @@ struct SurfaceFrameState {
     bool snow_patch_hard = false;  ///< Round, crisp-edged patches instead of the soft noisy cover.
     float snow_patch_size = 1.5f;  ///< Hard patches: typical diameter (m).
     float wetness = 0.0f;
+    float rain = 0.0f;             ///< 0..1: how hard rain is falling now (ripples in standing water).
+    /// The world's shape (env::WorldFrame): xyz the centre it curves about, w its radius; w <= 0
+    /// is the flat +Z-up world. What "up" means to every wet and snowy surface.
+    glm::vec4 world_frame{0.0f};
     glm::vec3 wind{0.0f};          ///< Mean wind (m/s); gusts from wind_gust / wind_time (toyengine/weather/wind.h).
     float wind_gust = 0.0f;
     float wind_time = 0.0f;
@@ -162,7 +166,7 @@ struct alignas(16) SurfaceWorldUBO {
     glm::vec4  occl_fallback{0.0f};   ///< x fallback height
     glm::vec4  field{0.0f};           ///< z cell, w 1 = trench field valid
     glm::ivec4 field_dims{0};         ///< x n, yz window min cell index
-    glm::vec4  snow_style{0.0f};      ///< x 1 = hard-edged patches, y patch size (m)
+    glm::vec4  snow_style{0.0f};      ///< x 1 = hard-edged patches, y patch size (m), z rain 0..1
     glm::vec4  wind_gust{0.0f};       ///< x gust strength, y gust clock (s), z LAST frame's gust
                                       ///< clock, w LAST frame's renderer clock (world.glsl's
                                       ///< gfx_world_time() / gfx_prev_pose_ read z/w when a
@@ -176,8 +180,9 @@ struct alignas(16) SurfaceWorldUBO {
     EnvSourceGpu env[env::kMaxEnvSources]{};
     /// Also appended after env[], for the same reason: inserting ahead of terrain[] or env[]
     /// would shift every one of their offsets.
+    glm::vec4 world_frame{0.0f};      ///< xyz the centre the world curves about, w its radius; w <= 0 flat (+Z up)
 };
-static_assert(sizeof(SurfaceWorldUBO) == 176 + kMaxSurfaceTerrains * sizeof(TerrainGpuParams) +
+static_assert(sizeof(SurfaceWorldUBO) == 192 + kMaxSurfaceTerrains * sizeof(TerrainGpuParams) +
                                          env::kMaxEnvSources * sizeof(EnvSourceGpu),
               "SurfaceWorldUBO must match world.glsl's std140 block");
 

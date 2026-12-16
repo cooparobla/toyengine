@@ -38,6 +38,8 @@
 #include <cstdlib>
 #include <toyengine/io/runtime_paths.h>
 #include <toyengine/render/frame_profile.h>
+#include <toyengine/render/light_tiles.h>
+#include <toyengine/render/visibility.h>
 #include <toyengine/render/particle_types.h>
 #include <toyengine/render/sky_state.h>
 #include <toyengine/render/toy_render_config.h>
@@ -242,16 +244,36 @@ void ToyRenderPipeline::update_lights_(coopa::scene::Scene& scene) {
         config_.contact_shadow_temporal_enabled ? static_cast<float>(frame_index_ & 0xFFu) : 0.0f,
         0.0f, 0.0f);
 
+    // The first MAX_POINT_LIGHTS in point_lights[], the next MAX_EXTRA_POINT_LIGHTS in
+    // point_lights_ext[] -- in rank_lights_()'s order when there were more than 16 -- and every
+    // one binned into the screen tiles it can reach.
+    using coopa::gfx::engine::data::LIGHT_TILE_COLS;
+    using coopa::gfx::engine::data::LIGHT_TILE_ROWS;
+    using coopa::gfx::engine::data::MAX_ALL_POINT_LIGHTS;
+    using coopa::gfx::engine::data::MAX_POINT_LIGHTS;
     const auto& points = frame_scene_.point_lights;
-    uint32_t count = std::min<uint32_t>(static_cast<uint32_t>(points.size()), coopa::gfx::engine::data::MAX_POINT_LIGHTS);
+    const uint32_t total = std::min<uint32_t>(static_cast<uint32_t>(points.size()), MAX_ALL_POINT_LIGHTS);
+    const uint32_t count = std::min(total, MAX_POINT_LIGHTS);
     ubo.light_counts.y = count;
-    for (uint32_t i = 0; i < count; ++i) {
+    ubo.point_ext_info = glm::uvec4(total - count, LIGHT_TILE_COLS, LIGHT_TILE_ROWS, 1u);
+    uint32_t tile_bits[LIGHT_TILE_COLS * LIGHT_TILE_ROWS * 2] = {};
+    for (uint32_t i = 0; i < total; ++i) {
         auto* pl = points[i];
-        auto& gpu = ubo.point_lights[i];
-        gpu.position_range  = glm::vec4(pl->get_world_position(), pl->range);
+        auto& gpu = i < MAX_POINT_LIGHTS ? ubo.point_lights[i] : ubo.point_lights_ext[i - MAX_POINT_LIGHTS];
+        const glm::vec3 pos = pl->get_world_position();
+        gpu.position_range  = glm::vec4(pos, pl->range);
         gpu.color_intensity = glm::vec4(pl->color, pl->intensity);
         gpu.attenuation     = glm::vec4(pl->attenuation_constant, pl->attenuation_linear,
                                         pl->attenuation_quadratic, 0.0f); // .w: shadow slot, set by update_local_shadows_()
+        if (pl->range > 0.0f && pl->intensity > 0.0f) {
+            bin_point_light_tiles(tile_bits, i, frame_light_vp_, pos, pl->range,
+                                  LIGHT_TILE_COLS, LIGHT_TILE_ROWS);
+        }
+    }
+    for (uint32_t t = 0; t < LIGHT_TILE_COLS * LIGHT_TILE_ROWS; ++t) {
+        glm::uvec4& w = ubo.point_tile_masks[t >> 1];
+        if ((t & 1u) == 0u) { w.x = tile_bits[t * 2]; w.y = tile_bits[t * 2 + 1]; }
+        else                { w.z = tile_bits[t * 2]; w.w = tile_bits[t * 2 + 1]; }
     }
 
     // Point and spot shadow slots (attenuation.w / params.z) are written afterward by
@@ -271,6 +293,53 @@ void ToyRenderPipeline::update_lights_(coopa::scene::Scene& scene) {
                                std::cos(glm::radians(sl->clamped_inner_angle())),
                                0.0f, 0.0f); // .z: shadow slot, set by update_local_shadows_()
     }
+}
+
+void ToyRenderPipeline::rank_lights_(const glm::vec3& cam_pos, const glm::mat4& view_proj) {
+    using coopa::gfx::engine::data::MAX_ALL_POINT_LIGHTS;
+    using coopa::gfx::engine::data::MAX_SPOT_LIGHTS;
+    auto& pls = frame_scene_.point_lights;
+    auto& sls = frame_scene_.spot_lights;
+    if (pls.size() <= coopa::gfx::engine::data::MAX_POINT_LIGHTS && sls.size() <= MAX_SPOT_LIGHTS) {
+        light_ranked_prev_.clear();
+        return;
+    }
+    const Frustum frustum = Frustum::from_matrix(view_proj);
+    auto score_of = [&](const glm::vec3& pos, float range, const glm::vec3& color, float intensity,
+                        const void* light) {
+        WorldBounds b;
+        b.center = pos;
+        b.extent = glm::vec3(std::max(range, 0.0f));
+        float s = light_importance(pos, range, color, intensity, cam_pos, frustum.intersects(b));
+        if (light_ranked_prev_.count(light)) s *= 1.25f;
+        return s;
+    };
+    // Ranked only past the point_lights[] array's 16: below it the order is the scene's, and
+    // the shadow selection, which only looks at those 16, sees every light either way.
+    std::unordered_set<const void*> kept;
+    if (pls.size() > coopa::gfx::engine::data::MAX_POINT_LIGHTS) {
+        std::vector<std::pair<float, coopa::gfx::engine::components::PointLightComponent*>> ranked;
+        ranked.reserve(pls.size());
+        for (auto* pl : pls) {
+            ranked.emplace_back(score_of(pl->get_world_position(), pl->range, pl->color, pl->intensity, pl), pl);
+        }
+        std::stable_sort(ranked.begin(), ranked.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (size_t i = 0; i < ranked.size(); ++i) pls[i] = ranked[i].second;
+        for (size_t i = 0; i < std::min<size_t>(pls.size(), MAX_ALL_POINT_LIGHTS); ++i) kept.insert(pls[i]);
+    }
+    if (sls.size() > MAX_SPOT_LIGHTS) {
+        std::vector<std::pair<float, coopa::gfx::engine::components::SpotLightComponent*>> ranked;
+        ranked.reserve(sls.size());
+        for (auto* sl : sls) {
+            ranked.emplace_back(score_of(sl->get_world_position(), sl->range, sl->color, sl->intensity, sl), sl);
+        }
+        std::stable_sort(ranked.begin(), ranked.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (size_t i = 0; i < ranked.size(); ++i) sls[i] = ranked[i].second;
+        for (size_t i = 0; i < MAX_SPOT_LIGHTS; ++i) kept.insert(sls[i]);
+    }
+    light_ranked_prev_ = std::move(kept);
 }
 
 void ToyRenderPipeline::update_dir_shadow_matrix_(const glm::vec3& direction,

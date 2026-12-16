@@ -257,6 +257,7 @@ costing a flat terrain one null compare:
 | `mapgen/world_bake.h` `set_world_bake_hook()` | a map bake over a grid other than one flat square |
 | `env/world_frame.h` + `Engine::set_world_frame_source()` | which way is up, and how high up you are |
 | `Engine::set_sky_state_hook()` / `set_cloud_state_hook()` | the backdrop and the cloud deck |
+| `Engine::set_surface_state_hook()` | how wet the ground is and how hard rain falls on it (`SurfaceFrameState::wetness` / `rain`, read as `gfx_env_wetness_at()` / `gfx_world_rain()`), for a project with weather of its own |
 | `core/module.h` `on_engine_init` / `on_prepare_scene` / `on_render_config` | where a project installs all of it |
 
 `nullptr` **is** the flat world, as `WorldFrame::radius <= 0` is -- there is no `FlatChunkShaper`.

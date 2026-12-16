@@ -61,7 +61,8 @@ vec2 gfx_snow_pattern_xy(vec3 anchor_pos, vec3 anchor_up) {
 /**
  * How much snow lies at world point p with geometric (unbent, front-facing) normal geo_n: 0..1.
  * `cover` is the weather's lying snow. Facing up and open sky are tested in WORLD space (p,
- * geo_n); the patch pattern is looked up at `pattern_xy` (gfx_snow_pattern_xy()).
+ * geo_n, against gfx_world_up(p)); the patch pattern is looked up at `pattern_xy`
+ * (gfx_snow_pattern_xy()).
  */
 float gfx_snow_amount(vec3 p, vec2 pattern_xy, vec3 geo_n, float cover) {
     if (cover <= 0.0) return 0.0;
@@ -70,9 +71,10 @@ float gfx_snow_amount(vec3 p, vec2 pattern_xy, vec3 geo_n, float cover) {
         // the edge width then comes from the field's analytic gradient (gfx_snow_patch_edge), so
         // the pattern is only evaluated where it can matter.
         vec2 dpdx = dFdx(pattern_xy), dpdy = dFdy(pattern_xy);
-        float up = smoothstep(mix(0.85, 0.45, cover), mix(0.95, 0.65, cover), geo_n.z);
+        vec3 world_up = gfx_world_up(p);
+        float up = smoothstep(mix(0.85, 0.45, cover), mix(0.95, 0.65, cover), dot(geo_n, world_up));
         if (up <= 0.0) return 0.0;
-        float open = gfx_world_open_sky(p + vec3(0.0, 0.0, 0.35 + 0.35 * gfx_world.occl.z), 0.5);
+        float open = gfx_world_open_sky(p + world_up * (0.35 + 0.35 * gfx_world.occl.z), 0.5);
         float receptive = up * open;
         if (receptive <= 0.0) return 0.0;
         if (gfx_snow_patch_saturated(cover, receptive)) return 1.0;
@@ -80,11 +82,13 @@ float gfx_snow_amount(vec3 p, vec2 pattern_xy, vec3 geo_n, float cover) {
         float v = gfx_snow_patch_value_from_field(field.x, cover, receptive);
         return gfx_snow_patch_edge(v, field.yz, dpdx, dpdy);
     }
-    // Up-facing: flat ground takes it first; steeper faces as the cover deepens.
-    float up = smoothstep(mix(0.85, 0.45, cover), mix(0.95, 0.65, cover), geo_n.z);
+    // Up-facing: flat ground takes it first; steeper faces as the cover deepens. Up is the
+    // world's (gfx_world_up()): +Z on the flat world.
+    vec3 world_up = gfx_world_up(p);
+    float up = smoothstep(mix(0.85, 0.45, cover), mix(0.95, 0.65, cover), dot(geo_n, world_up));
     if (up <= 0.0) return 0.0;
     // Open to the sky -- a little tolerance for the 1 m map cells on slopes.
-    float open = gfx_world_open_sky(p + vec3(0.0, 0.0, 0.35 + 0.35 * gfx_world.occl.z), 0.5);
+    float open = gfx_world_open_sky(p + world_up * (0.35 + 0.35 * gfx_world.occl.z), 0.5);
     float receptive = up * open;
     if (receptive <= 0.0) return 0.0;
     // Patches: the noise threshold drops with cover, so drifts appear, then join up.

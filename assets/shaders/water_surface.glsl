@@ -126,6 +126,31 @@ vec3 water_noise_d(vec2 p) {
                 du * vec2(k1 + k3 * u.y, k2 + k3 * u.x));
 }
 
+/// Rings where rain strikes the water: a lattice of cells `cell` metres across over `pos`,
+/// each dropping one ring after another at its own hashed place and time -- most of a cell's
+/// turns go by empty in a light rain -- each spreading and fading. Returns their slope.
+vec2 water_rain_slope(vec2 pos, float t, float rain) {
+    const float cell = 0.9;
+    vec2 base = floor(pos / cell);
+    vec2 slope = vec2(0.0);
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            vec2 c = base + vec2(i, j);
+            vec2 h = vec2(water_hash(c), water_hash(c + 17.3));
+            float clock = t * 1.1 + water_hash(c + 41.7) * 23.0;
+            float turn = floor(clock);
+            float life = fract(clock);
+            if (water_hash(c + turn * 1.73) > rain) continue;
+            vec2 d = pos - (c + 0.2 + 0.6 * h) * cell;
+            float r = length(d);
+            float x = r - life * cell * 0.85;
+            float env = (1.0 - life) * (1.0 - life) * exp(-x * x * 220.0);
+            slope += (r > 1e-4 ? d / r : vec2(0.0)) * cos(x * 45.0) * env;
+        }
+    }
+    return slope;
+}
+
 #ifdef WATER_LOCAL_FRAME
 // The period of the open-water field's first octave, metres. Hundreds of metres is the scale a
 // sea is actually structured at -- a current, a patch of weather -- and it is big enough to stay
@@ -416,6 +441,11 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
 #ifndef WATER_LOCAL_FRAME
         if (length(camera.camera_pos.xy - pos) <= ring_range) water_ripple_rings(pos, slope, ring_foam);
 #endif
+        // Rain on it (forward_globals.water_view.z): rings everywhere it falls, a downpour
+        // roughening the whole surface. Not scaled by the ripple strength -- a glassy pool
+        // shows rain best.
+        float rain = clamp(forward_globals.water_view.z, 0.0, 1.0);
+        if (rain > 0.01) slope += water_rain_slope(pos, t, 0.3 + 0.7 * rain) * (0.22 * rain * detail);
     }
 #ifdef WATER_LOCAL_FRAME
     // How much sea this pixel spans, measured BEFORE any per-pixel slope is added -- the far

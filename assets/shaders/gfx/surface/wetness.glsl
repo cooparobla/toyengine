@@ -3,8 +3,9 @@
 
 // gfx/surface/wetness.glsl -- rain on a surface: the weather's wetness (gfx_world.snow.z, 0..1,
 // rising while it rains and drying after) darkens porous ground and makes it glossy where it is
-// open to the sky, and fills puddles where the caller says water gathers. Fragment stage, after a
-// surface has its look (needs GfxSurface from gbuffer_fs.glsl and world.glsl).
+// open to the sky, and fills puddles where the caller says water gathers, levelled along the
+// world's up (gfx_world_up(): +Z on the flat world). Fragment stage, after a surface has its look
+// (needs GfxSurface from gbuffer_fs.glsl and world.glsl).
 //
 //   puddle   0..1: how much of a hollow this point is -- the caller's measure (the heightmap
 //            terrain uses its grid's cavity and flatness). Puddles fill as the wetness rises:
@@ -24,7 +25,8 @@ float gfx_wet_noise_(vec2 p) {
 void gfx_wet_apply(inout GfxSurface s, vec3 geo_n, float puddle) {
     float wet = gfx_env_wetness_at(s.position_ws);   // the weather's, plus any local wet patch
     if (wet <= 0.0) return;
-    float open = gfx_world_open_sky(s.position_ws + geo_n * 0.05 + vec3(0.0, 0.0, 0.3), 0.5);
+    vec3 world_up = gfx_world_up(s.position_ws);
+    float open = gfx_world_open_sky(s.position_ws + geo_n * 0.05 + world_up * 0.3, 0.5);
     float w = wet * open;
     if (w <= 0.0) return;
 
@@ -40,7 +42,7 @@ void gfx_wet_apply(inout GfxSurface s, vec3 geo_n, float puddle) {
         s.albedo    *= mix(1.0, 0.7, fill);
         s.roughness  = mix(s.roughness, 0.03, fill);
         s.metallic   = mix(s.metallic, 0.0, fill);
-        s.normal_ws  = normalize(mix(s.normal_ws, vec3(0.0, 0.0, 1.0), fill));
+        s.normal_ws  = normalize(mix(s.normal_ws, world_up, fill));
     }
 }
 

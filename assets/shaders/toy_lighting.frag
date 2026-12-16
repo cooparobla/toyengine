@@ -339,9 +339,14 @@ void main() {
         }
     }
 
-    uint num_points = min(lights.light_counts.y, 16u);
-    for (uint i = 0u; i < num_points; ++i) {
-        PointLight pl = lights.point_lights[i];
+    // Only the point lights binned into this pixel's screen tile (gfx_point_tile_bits()).
+    uvec2 point_bits = gfx_point_tile_bits(in_uv);
+    for (uint word = 0u; word < 2u; ++word) {
+    uint point_mask = word == 0u ? point_bits.x : point_bits.y;
+    while (point_mask != 0u) {
+        uint i = uint(findLSB(point_mask)) + 32u * word;
+        point_mask &= point_mask - 1u;
+        PointLight pl = gfx_point_light(i);
         vec3 frag_to_light = pl.position_range.xyz - world_pos;
         float dist = length(frag_to_light);
         float range = pl.position_range.w;
@@ -381,6 +386,7 @@ void main() {
             ? calc_local_shadow(pl.attenuation.w, world_pos, N, L) : 0.0;
 
         Lo += shade_light(N, V, L, radiance, albedo, metallic, roughness, F0, shadow, toon);
+    }
     }
 
     uint num_spots = min(lights.light_counts.z, 8u);

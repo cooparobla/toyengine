@@ -69,6 +69,9 @@ namespace render { class ToyRenderPipeline; }
 /// By reference only (set_cloud_state_hook's callback parameter); defined in
 /// toyengine/render/sky_state.h, included by the .cpp that fills it.
 namespace render { struct CloudFrameState; }
+/// By reference only (set_surface_state_hook's callback parameter); defined in
+/// toyengine/render/surface_world.h.
+namespace render { struct SurfaceFrameState; }
 namespace audio { class AudioSystem; }
 /// Pointer-only here (warm_saved_upload_ms_); defined in toyengine/world/terrain_component.h,
 /// included by the .cpp files that dereference it.
@@ -414,6 +417,22 @@ public:
     void set_cloud_state_hook(
         std::function<void(coopa::scene::Scene&, const env::WorldFrame&, float, render::CloudFrameState&)> fn) {
         cloud_state_hook_ = std::move(fn);
+    }
+
+    /**
+     * @brief Finishes the surface state -- wetness, rain, snow cover, wind -- for a world the
+     *        engine's WeatherSystem does not model.
+     *
+     * Called once a frame with the engine's own values filled in (the WeatherSystem's, when one
+     * runs), just before they are handed to the renderer. A project that keeps its own weather
+     * writes how wet the ground is and how hard rain is falling on it, which every surface
+     * shader reads through gfx_env_wetness_at() and gfx_world_rain().
+     *
+     * @param fn Receives the scene, its world frame, the frame's dt and the state to adjust.
+     */
+    void set_surface_state_hook(
+        std::function<void(coopa::scene::Scene&, const env::WorldFrame&, float, render::SurfaceFrameState&)> fn) {
+        surface_state_hook_ = std::move(fn);
     }
 
     /**
@@ -1012,7 +1031,7 @@ public:
      *        weather's precipitation map as the "open to the sky" test, and the snow trench
      *        field objects press into.
      */
-    void sync_surface_state_(coopa::scene::Scene& scene);
+    void sync_surface_state_(coopa::scene::Scene& scene, float dt);
 
     /** @brief Puts back the gradient colours the physical sky overwrote without the weather. */
     void restore_sky_colours_();
@@ -1731,6 +1750,9 @@ private:
     /// Finishes the cloud layer for a world the engine does not model. See set_cloud_state_hook().
     std::function<void(coopa::scene::Scene&, const env::WorldFrame&, float, render::CloudFrameState&)>
         cloud_state_hook_;
+    /// Finishes the surface state for a world the engine does not model. See set_surface_state_hook().
+    std::function<void(coopa::scene::Scene&, const env::WorldFrame&, float, render::SurfaceFrameState&)>
+        surface_state_hook_;
     /// Finishes the sky for a world the engine does not model. See set_sky_state_hook().
     std::function<void(coopa::scene::Scene&, const env::WorldFrame&, float, render::SkyFrameState&)>
         sky_state_hook_;

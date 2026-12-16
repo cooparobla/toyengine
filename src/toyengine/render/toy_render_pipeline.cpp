@@ -397,6 +397,8 @@ void ToyRenderPipeline::prepare_view(coopa::gfx::presentation::Renderer& rendere
     }
 
     frame_cam_pos_ = cam_pos;
+    frame_light_vp_ = unjittered_proj * view;
+    rank_lights_(cam_pos, frame_light_vp_);
     // Must follow the light_frame_ assignment above: update_lights_() writes through
     // current_light_data(), which reads light_frame_. Writing first would put this frame's
     // light colours in the other slot while the shadow-matrix write below landed correctly.

@@ -107,7 +107,7 @@ void Engine::sync_view_(coopa::scene::Scene& scene, render::ToyRenderPipeline& p
     sync_water_render_state_(scene);
     sync_weather_render_state_(scene);
     sync_sky_render_state_(scene, dt);
-    sync_surface_state_(scene);
+    sync_surface_state_(scene, dt);
     {
         // After the host's pre_render hook, like the water sync: the batches point into
         // the systems' buffers and go to THIS pipeline.
@@ -548,7 +548,7 @@ void Engine::sync_cloud_state_(coopa::scene::Scene& scene, const render::SkyFram
     pipe_().set_cloud_state(cs);
 }
 
-void Engine::sync_surface_state_(coopa::scene::Scene& scene) {
+void Engine::sync_surface_state_(coopa::scene::Scene& scene, float dt) {
     render::SurfaceFrameState st;
     const render::ToyRenderConfig& c = pipe_().render_config();
     weather::WeatherSystem* w = weather::find(scene);
@@ -560,6 +560,7 @@ void Engine::sync_surface_state_(coopa::scene::Scene& scene) {
         st.snow_patch_hard = w->settings().snow_patch_hard;
         st.snow_patch_size = w->settings().snow_patch_size;
         st.wetness = ws.wetness;
+        st.rain = weather::WeatherSystem::snows(ws.precipitation, ws.temperature) ? 0.0f : ws.precipitation;
         st.wind = ws.wind;
         st.wind_gust = ws.wind_gust;
         st.wind_time = ws.wind_time;
@@ -594,6 +595,10 @@ void Engine::sync_surface_state_(coopa::scene::Scene& scene) {
     // Local environmental influences -- the only part of the field the GPU fold can use.
     if (const env::EnvSystem* e = env::find_env(scene)) st.env = e->field();
 
+    if (sync_->world_frame.radius > 0.0f) {
+        st.world_frame = glm::vec4(sync_->world_frame.centre, sync_->world_frame.radius);
+    }
+    if (surface_state_hook_) surface_state_hook_(scene, sync_->world_frame, dt, st);
     pipe_().set_surface_state(std::move(st));
 }
 

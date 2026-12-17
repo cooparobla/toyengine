@@ -15,7 +15,9 @@
 // the point and spot lights the same way, each shadowed (`receive_shadows`: one hard tap of the
 // sun's cascade atlas, the local-light atlas for shadowed lamps), plus Henyey-Greenstein
 // FORWARD scattering of every light toward the eye (`scatter`, `scatter_anisotropy`) -- what
-// makes rain glint against a street lamp or a low sun and backlit smoke glow.
+// makes rain glint against a street lamp or a low sun and backlit smoke glow. On a curved world
+// (LightUBO::world_frame) the sun is gated by the shared day/night terminator and the night fill
+// takes over past it, so particles go dark at night with the ground under them.
 //
 // The same shader also draws the TAA REACTIVE MASK (extra.x == 1): ParticlePass's second
 // pipeline renders each `reactive` batch again into an R8 target, writing coverage * reactive
@@ -266,10 +268,15 @@ void main() {
     a *= v_color.a * pc.misc.x * fade;
     if (a < 0.002) discard;
 
-    // The TAA reactive mask: coverage only, hidden behind opaque geometry by hand.
+    // The TAA reactive mask: hidden behind opaque geometry by hand. It records that a particle
+    // is HERE, not how much of the pixel it covers: the resolve restarts a pixel's history by
+    // the mask, and a faint drop (alpha a tenth) that restarted it a tenth would leave the rest
+    // of its image in the history to fade out over dozens of frames as a trail. Anything past
+    // REACTIVE_PRESENT of alpha counts as wholly present, scaled by the batch's `reactive`.
     if (mask_pass) {
         if (view_depth > scene_depth + 0.02) discard;
-        out_color = vec4(clamp(a * pc.extra.y, 0.0, 1.0), 0.0, 0.0, 1.0);
+        const float REACTIVE_PRESENT = 0.04;
+        out_color = vec4(clamp(pc.extra.y * clamp(a / REACTIVE_PRESENT, 0.0, 1.0), 0.0, 1.0), 0.0, 0.0, 1.0);
         return;
     }
 
@@ -297,14 +304,35 @@ void main() {
                    * pc.ambient.x;
         if (lights.light_counts.x > 0u) {
             vec3 L = normalize(-lights.dir_direction.xyz);
-            // Half-Lambert: a volume is lit through, never pitch black on its shadow side.
-            float wrap = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
-            wrap = toon(wrap * wrap, bands);
-            // The original soft forward lobe (smoke glows with the sun behind it), plus `scatter`.
-            float glow = pow(clamp(dot(-V, L), 0.0, 1.0), 6.0) * 0.6 + scatter_k * HG(dot(-V, L)) * 0.25;
-            float vis = 1.0;
-            if (shadows) vis = 1.0 - particle_dir_shadow(v_world);
-            light += lights.dir_color.rgb * lights.dir_direction.w * (wrap + glow) * vis;
+            // On a curved world the sun lights a particle only on the day side of the terminator
+            // the ground, sky and clouds share (gfx_world_day()). The wrap and the forward lobe
+            // below never reach zero on their own, so a sun below the horizon would otherwise
+            // light every particle at night -- most of all looking down toward it, where the
+            // forward lobe peaks. 1 on a flat world.
+            float day = 1.0;
+            if (lights.world_frame.w > 0.0) day = gfx_world_day(gfx_world_up(v_world, lights.world_frame), L);
+            if (day > 0.0) {
+                // Half-Lambert: a volume is lit through, never pitch black on its shadow side.
+                float wrap = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
+                wrap = toon(wrap * wrap, bands);
+                // The original soft forward lobe (smoke glows with the sun behind it), plus `scatter`.
+                float glow = pow(clamp(dot(-V, L), 0.0, 1.0), 6.0) * 0.6 + scatter_k * HG(dot(-V, L)) * 0.25;
+                float vis = 1.0;
+                if (shadows) vis = 1.0 - particle_dir_shadow(v_world);
+                light += lights.dir_color.rgb * lights.dir_direction.w * (wrap + glow) * vis * day;
+            }
+            // The night side's fill, as the lighting pass gives the ground (sky_extra.z, toward
+            // sky_moonlight, or opposite the sun when no moon is published), with the same wrap
+            // and lobe, so a particle is as faint at night as the ground it falls on.
+            float moon_lum = lights.sky_extra.z;
+            if (lights.world_frame.w > 0.0 && moon_lum > 0.0 && day < 1.0) {
+                vec3 M = lights.sky_moonlight.w > 0.5 ? normalize(lights.sky_moonlight.xyz)
+                                                      : normalize(lights.dir_direction.xyz);
+                float wrap = clamp(dot(N, M) * 0.5 + 0.5, 0.0, 1.0);
+                wrap = toon(wrap * wrap, bands);
+                float glow = scatter_k * HG(dot(-V, M)) * 0.25;
+                light += lights.sky_moonlight_tint.rgb * moon_lum * (1.0 - day) * (wrap + glow);
+            }
         }
         // Only the point lights binned into this fragment's screen tile (gfx_point_tile_bits()).
         uvec2 point_bits = gfx_point_tile_bits(gl_FragCoord.xy * pc.depth.zw);

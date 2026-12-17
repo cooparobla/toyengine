@@ -500,6 +500,7 @@ AppConfig AppConfig::from_node(const fkyaml::node& root) {
             read(r, "taa_feedback_motion", config.render.taa_feedback_motion);
             read(r, "taa_sharpness", config.render.taa_sharpness);
             read(r, "taa_variance_gamma", config.render.taa_variance_gamma);
+            read(r, "taa_transparent_reproject", config.render.taa_transparent_reproject);
 
             // --- SDF ---
             read(r, "sdf_max_steps", config.render.sdf_max_steps);

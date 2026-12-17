@@ -157,6 +157,19 @@ float cloud_storms(inout vec3 q_centred) {
         // 0 at the rim .. 1 at the eye, in the cosine the test already computed.
         float t = (cd - cf.storm[i].w) / max(1.0 - cf.storm[i].w, 1e-5);
         vec4 sp = cf.storm_spin[i];
+        // A polygonal storm: its eye and wall bent into a polygon about the axis, the swirl left
+        // round. `t` is about one minus the square of the distance from the eye, so dividing that
+        // by the square of the polygon's reach at this bearing lays the rings on the polygon.
+        float t_ring = t;
+        if (i == int(cf.storms.y) - 1 && cf.storms.z >= 3.0) {
+            vec3 k = cf.storm[i].xyz;
+            vec3 e1 = normalize(cross(abs(k.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), k));
+            vec3 e2 = cross(k, e1);
+            float seg = 6.28318531 / cf.storms.z;
+            float th = atan(dot(dir, e2), dot(dir, e1)) + 3.14159265;
+            float reach = cos(0.5 * seg) / cos(mod(th, seg) - 0.5 * seg);
+            t_ring = max(1.0 - (1.0 - t) / (reach * reach), 0.0);
+        }
         // The swirl: strongest just inside the rim and winding tighter toward the middle, which
         // is what draws the field out into the spiral arms a cyclone reads by.
         float angle = sp.x * t * t;
@@ -169,11 +182,11 @@ float cloud_storms(inout vec3 q_centred) {
         // feature that reads as a cyclone from any distance. `t` runs 0 at the rim to 1 at the
         // middle, so the eye is the innermost `sp.z` of the radius.
         float inner = 1.0 - clamp(sp.z, 0.0, 0.9);
-        float in_eye = smoothstep(inner, inner + 0.04, t);
-        float wall = smoothstep(inner - 0.25, inner, t) * (1.0 - in_eye);
+        float in_eye = smoothstep(inner, inner + 0.04, t_ring);
+        float wall = smoothstep(inner - 0.25, inner, t_ring) * (1.0 - in_eye);
         // Negative inside the eye: the storm CLEARS it rather than merely not filling it, so a
         // cyclone over an overcast deck still has a hole in the middle.
-        lift = max(lift, (sp.y * t + sp.w * wall) * (1.0 - in_eye) - in_eye);
+        lift = max(lift, (sp.y * t_ring + sp.w * wall) * (1.0 - in_eye) - in_eye);
     }
     return lift;
 }

@@ -50,6 +50,12 @@ namespace passes {
  * resolve trusts the current frame there in proportion to the mask (Unreal's "responsive AA",
  * FSR2's reactive mask), so a raindrop is drawn at full strength where it is and its old
  * position is rejected next frame instead of lingering as a faint streak.
+ *
+ * An optional TRANSPARENT distance image (set_source_images()'s fifth: the reciprocal camera
+ * distance of the nearest transparent surface per pixel) lets a pixel of water or glass be
+ * reprojected at its own distance, through the camera's motion, where it is nearer than the
+ * depth buffer -- which describes only what lies behind it. Params::transparent_proj turns it
+ * on per frame.
  */
 class TaaPass {
 public:
@@ -66,8 +72,12 @@ public:
         int32_t   history_valid;
         int32_t   use_velocity;   ///< 1 when binding 3 holds a velocity image (set_source_images).
         int32_t   use_reactive;   ///< 1 when binding 4 holds a reactive mask (set_source_images).
+        /** Params::transparent_proj: x 0 turns the transparent reprojection off. Kept the flag
+         *  rather than an int of its own so the block stays at 128 bytes, the push-constant size
+         *  every device guarantees. */
+        glm::vec4 transparent_proj;
     };
-    static_assert(sizeof(PushConstants) == 112, "taa.frag's PushConstants block must match this layout byte-for-byte");
+    static_assert(sizeof(PushConstants) == 128, "taa.frag's PushConstants block must match this layout byte-for-byte");
 
     /// @brief Per-frame resolve inputs, filled by the caller each draw.
     struct Params {
@@ -84,6 +94,14 @@ public:
         float     velocity_scale  = 30.0f; /**< Feedback hits its floor at ~100/scale px of velocity. */
         float     sharpness       = 0.25f; /**< Motion-gated high-frequency restore; 0 disables. */
         float     variance_gamma  = 1.0f;  /**< History clip width in standard deviations. */
+        /**
+         * The current projection's (`[0][0]`, `[1][1]`, `[2][2]`, `[3][2]`), for reprojecting a
+         * pixel at the distance of the nearest TRANSPARENT surface over it (set_source_images()'
+         * transparent view) where that is nearer than the depth buffer. All zero turns it off --
+         * and it must be off unless the view holds this frame's distances and the projection is
+         * a perspective one.
+         */
+        glm::vec4 transparent_proj = glm::vec4(0.0f);
     };
 
     /**
@@ -132,7 +150,8 @@ public:
         // The recreated targets keep their formats, so the resolve pipeline (built against the
         // old render pass) stays render-pass compatible; only the image bindings went stale.
         if (last_scene_view_ != coopa::gfx::TextureView::null()) {
-            set_source_images(last_scene_view_, last_depth_view_, last_velocity_view_, last_reactive_view_);
+            set_source_images(last_scene_view_, last_depth_view_, last_velocity_view_, last_reactive_view_,
+                              last_transparent_view_);
         }
     }
 
@@ -145,17 +164,25 @@ public:
      *                      for camera-only reprojection through Params::reproject.
      * @param reactive_view A reactive mask (r = 0..1, how much to trust the current frame over
      *                      history), written every frame before draw(), or null for none.
+     * @param transparent_view The RECIPROCAL camera distance of the nearest transparent surface
+     *                      per pixel (0 = none), or null for none. Transparents write no depth
+     *                      and no motion vector, so without it a pixel of water is reprojected
+     *                      as the bed under it, and the water's history slides against the
+     *                      shore by the parallax between the two whenever the camera moves.
      */
     void set_source_images(coopa::gfx::TextureView scene_view,
                            coopa::gfx::TextureView depth_view,
                            coopa::gfx::TextureView velocity_view = coopa::gfx::TextureView::null(),
-                           coopa::gfx::TextureView reactive_view = coopa::gfx::TextureView::null()) {
+                           coopa::gfx::TextureView reactive_view = coopa::gfx::TextureView::null(),
+                           coopa::gfx::TextureView transparent_view = coopa::gfx::TextureView::null()) {
         last_scene_view_    = scene_view;
         last_depth_view_    = depth_view;
         last_velocity_view_ = velocity_view;
         last_reactive_view_ = reactive_view;
+        last_transparent_view_ = transparent_view;
         const bool has_velocity = velocity_view != coopa::gfx::TextureView::null();
         const bool has_reactive = reactive_view != coopa::gfx::TextureView::null();
+        const bool has_transparent = transparent_view != coopa::gfx::TextureView::null();
         for (uint32_t i = 0; i < 2; ++i) {
             // Instance i renders into accum_targets_[i] and reads the OTHER as history.
             resolve_stage_->set(0, i).bind_image(0, scene_view, linear_sampler_);
@@ -169,6 +196,10 @@ public:
             // Binding 4 likewise always holds an image; the depth view stands in without a mask.
             resolve_stage_->set(0, i).bind_image(4, has_reactive ? reactive_view : depth_view,
                                                  linear_sampler_);
+            // Binding 5 likewise; the depth view stands in without one (and the shader is told
+            // to ignore it through transparent_proj).
+            resolve_stage_->set(0, i).bind_image(5, has_transparent ? transparent_view : depth_view,
+                                                 nearest_sampler_);
             present_stage_->set(0, i).bind_image(0, accum_targets_[i]->color_view_typed(),
                                                  linear_sampler_);
         }
@@ -228,6 +259,8 @@ public:
         pc.history_valid   = (history_initialized_ && params.reproject_valid) ? 1 : 0;
         pc.use_velocity    = (last_velocity_view_ != coopa::gfx::TextureView::null()) ? 1 : 0;
         pc.use_reactive    = (last_reactive_view_ != coopa::gfx::TextureView::null()) ? 1 : 0;
+        pc.transparent_proj = (last_transparent_view_ != coopa::gfx::TextureView::null())
+                                  ? params.transparent_proj : glm::vec4(0.0f);
 
         targets::OffscreenTarget& accum = *accum_targets_[parity_];
         accum.begin(cmd, VkClearColorValue{{0.0f, 0.0f, 0.0f, 0.0f}});
@@ -244,7 +277,8 @@ public:
     }
 
 private:
-    /// @brief Scene + history + depth + velocity + reactive at bindings 0-4, two instances for the ping-pong.
+    /// @brief Scene + history + depth + velocity + reactive + transparent distance at bindings 0-5,
+    ///        two instances for the ping-pong.
     static FullscreenStageDesc describe_resolve(const std::string& vert_spv,
                                                 const std::string& frag_spv) {
         FullscreenStageDesc d;
@@ -259,6 +293,8 @@ private:
                          {3, coopa::gfx::DescriptorType::CombinedImageSampler,
                           coopa::gfx::ShaderStage::Fragment, 1},
                          {4, coopa::gfx::DescriptorType::CombinedImageSampler,
+                          coopa::gfx::ShaderStage::Fragment, 1},
+                         {5, coopa::gfx::DescriptorType::CombinedImageSampler,
                           coopa::gfx::ShaderStage::Fragment, 1}}};
         d.push_constants = {{coopa::gfx::ShaderStage::Fragment, 0, sizeof(PushConstants)}};
         d.instances = 2;
@@ -292,6 +328,7 @@ private:
     coopa::gfx::TextureView last_depth_view_    = coopa::gfx::TextureView::null();
     coopa::gfx::TextureView last_velocity_view_ = coopa::gfx::TextureView::null();
     coopa::gfx::TextureView last_reactive_view_ = coopa::gfx::TextureView::null();
+    coopa::gfx::TextureView last_transparent_view_ = coopa::gfx::TextureView::null();
 
     /**
      * The accumulation ping-pong. RGBA16F: rgb needs sub-8-bit increments (late accumulation

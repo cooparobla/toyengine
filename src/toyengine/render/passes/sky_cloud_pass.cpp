@@ -166,7 +166,13 @@ void SkyCloudPass::execute(coopa::gfx::command::CommandBuffer& cmd, uint32_t fra
     d.albedo_deep = glm::vec4(p.albedo_deep, 0.0f);
     d.bands = p.bands;
     const int storms = std::clamp(p.storm_count, 0, static_cast<int>(kMaxStorms));
-    d.storms = glm::vec4(static_cast<float>(storms), 0.0f, 0.0f, 0.0f);
+    // The first storm with three sides or more is drawn as that polygon; the rest stay round.
+    int polygon = -1;
+    for (int i = 0; i < storms && polygon < 0; ++i) {
+        if (p.storm_sides[static_cast<std::size_t>(i)] >= 3) polygon = i;
+    }
+    d.storms = glm::vec4(static_cast<float>(storms), static_cast<float>(polygon + 1),
+                         polygon >= 0 ? static_cast<float>(p.storm_sides[static_cast<std::size_t>(polygon)]) : 0.0f, 0.0f);
     for (int i = 0; i < static_cast<int>(kMaxStorms); ++i) {
         d.storm[i] = i < storms ? p.storm[static_cast<std::size_t>(i)] : glm::vec4(0.0f);
         d.storm_spin[i] = i < storms ? p.storm_spin[static_cast<std::size_t>(i)] : glm::vec4(0.0f);

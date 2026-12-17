@@ -250,7 +250,9 @@ void main() {
 
     if (lights.light_counts.x > 0) {
         vec3 L = normalize(-lights.dir_direction.xyz);
-        vec3 radiance = lights.dir_color.rgb * lights.dir_direction.w;
+        // On a curved world the world itself shadows the light past its limb, where no cascade
+        // reaches (gfx_world_sun_visible()); 1 on a flat one.
+        vec3 radiance = lights.dir_color.rgb * lights.dir_direction.w * gfx_world_sun_visible(world_pos, L, lights.world_frame);
 
         // The raw shading point: calc_dir_shadow() picks the cascade from it and applies
         // that cascade's own normal-offset bias, which the caller has no way to know.

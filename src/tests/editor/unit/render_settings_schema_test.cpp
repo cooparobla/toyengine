@@ -362,6 +362,7 @@ COOPA_TEST(render_tab_lists_every_engine_key_once_with_its_default) {
         {"taa_feedback_motion", [](const PR& r) { return EngineDefault(r.taa_feedback_motion); }},
         {"taa_sharpness", [](const PR& r) { return EngineDefault(r.taa_sharpness); }},
         {"taa_variance_gamma", [](const PR& r) { return EngineDefault(r.taa_variance_gamma); }},
+        {"taa_transparent_reproject", [](const PR& r) { return EngineDefault(r.taa_transparent_reproject); }},
         {"sdf_max_steps", [](const PR& r) { return EngineDefault(r.sdf_max_steps); }},
         {"sdf_shadow_max_steps", [](const PR& r) { return EngineDefault(r.sdf_shadow_max_steps); }},
         {"sdf_max_renderers", [](const PR& r) { return EngineDefault(r.sdf_max_renderers); }},

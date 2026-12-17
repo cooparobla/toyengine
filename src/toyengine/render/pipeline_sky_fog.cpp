@@ -170,6 +170,7 @@ void ToyRenderPipeline::record_clouds_(coopa::gfx::command::CommandBuffer& cmd, 
                 glm::vec4(glm::normalize(st.direction), std::cos(std::max(st.angular_radius, 1e-4f)));
             cp.storm_spin[static_cast<std::size_t>(i)] =
                 glm::vec4(st.swirl, st.lift, glm::clamp(st.eye, 0.0f, 0.9f), st.wall);
+            cp.storm_sides[static_cast<std::size_t>(i)] = st.sides;
         }
         cp.storm_count = n;
     }

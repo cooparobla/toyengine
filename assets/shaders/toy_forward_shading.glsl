@@ -165,7 +165,8 @@ vec4 toy_forward_shade(vec3 world_pos, vec3 N, vec3 camera_pos, mat4 view, mat4 
 
     if (lights.light_counts.x > 0) {
         vec3 L = normalize(-lights.dir_direction.xyz);
-        vec3 radiance = lights.dir_color.rgb * lights.dir_direction.w;
+        // The world's own shadow past its limb, as toy_lighting.frag applies it.
+        vec3 radiance = lights.dir_color.rgb * lights.dir_direction.w * gfx_world_sun_visible(world_pos, L, lights.world_frame);
 
         // See toy_lighting.frag's identical call: the raw point, biased per cascade inside.
         float shadow = calc_dir_shadow(world_pos, N, L);

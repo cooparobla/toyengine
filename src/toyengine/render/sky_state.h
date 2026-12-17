@@ -291,6 +291,10 @@ struct CloudFrameState {
         float lift = 0.0f;                      ///< Coverage the storm adds over its whole disc.
         float eye = 0.3f;                       ///< Fraction of the radius that is cleared eye.
         float wall = 0.0f;                      ///< Extra coverage in the ring around that eye.
+        /// 0 for a round storm; 3 or more bends its eye and wall into a polygon of that many
+        /// sides -- a jet standing in a polygon round a pole. Only the first such storm reaching
+        /// the march is drawn so; the rest stay round.
+        int sides = 0;
     };
     /// Live cyclones; `SkyCloudPass::kMaxStorms` of them reach the march, nearest-first.
     std::vector<Storm> storms;

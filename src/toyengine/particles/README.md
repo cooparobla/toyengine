@@ -102,9 +102,12 @@ Every key, by module:
     Henyey-Greenstein forward scattering of every light toward the eye, so rain glints around a
     street lamp or against a low sun, and backlit smoke glows.
   - TAA: `reactive` (0..1). A particle has no motion vector, so TAA's history smears a fast thin
-    one into a dashed streak. Reactive batches draw their coverage again into an R8 mask, and
-    the resolve trusts the current frame there and restarts the pixel's accumulation. Use 1 for
-    rain, snow and sparks. The rest of the image keeps full TAA.
+    one into a dashed streak. Reactive batches draw again into an R8 mask that records WHERE a
+    particle is (any alpha past 4% counts as wholly there, times `reactive`), not how much of the
+    pixel it covers, and the resolve trusts the current frame there and restarts the pixel's
+    accumulation -- so a faint drop leaves no trail behind it. Under motion the resolve takes the
+    youngest age of its history footprint, so a restarted pixel is not blended back to an old one.
+    Use 1 for rain, snow and sparks. The rest of the image keeps full TAA.
   - Fades: `soft_distance` (fade where the particle meets geometry), `camera_fade`.
   - Shape of the quad: `aspect` (width / height), `pivot`, `stretch_speed`, `stretch_length`.
   - Texture: `texture`, `flipbook: {x: cols, y: rows}`, `flipbook_mode` (lifetime, random, fps),
@@ -243,7 +246,7 @@ The render prep column includes back-to-front sorting, which is a linear-time ra
   - A stretched streak narrower than a pixel is widened to one and its alpha scaled by the
     width it had, so fine rain stays a faint line at any distance instead of breaking into
     dashes.
-  - A `reactive` batch draws a second time into the TAA mask. That pass is coverage only, with no
+  - A `reactive` batch draws a second time into the TAA mask. That pass is presence only, with no
     lighting, and runs only with `aa_mode: taa`.
 - **Culling.** Systems outside the camera frustum, or past `max_draw_distance`, are not prepared or
   drawn. They still simulate, so they are in the right state when they come back into view.

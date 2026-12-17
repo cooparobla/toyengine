@@ -818,6 +818,12 @@ void ToyRenderPipeline::record_post_chain_(coopa::gfx::command::CommandBuffer& c
             taa_params.velocity_scale  = config_.taa_weight_scale;
             taa_params.sharpness       = config_.taa_sharpness;
             taa_params.variance_gamma  = config_.taa_variance_gamma;
+            // Transparents reprojected at their own distance: only when the coverage holds this
+            // frame's (the transparent pass ran) and the projection is a perspective one, whose
+            // depth the shader rebuilds from these four terms.
+            if (config_.taa_transparent_reproject && transparent_coverage_valid_ && ctx.proj[3][3] == 0.0f) {
+                taa_params.transparent_proj = glm::vec4(ctx.proj[0][0], ctx.proj[1][1], ctx.proj[2][2], ctx.proj[3][2]);
+            }
             // TaaPass owns its brackets (resolve into its accumulation ping-pong, then
             // the passthrough into aa_target_) -- like smaa_pass_, no caller bracket.
             taa_pass_->draw(cmd, *aa_target_, taa_params,

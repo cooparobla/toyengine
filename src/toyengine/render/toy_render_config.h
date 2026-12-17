@@ -1552,6 +1552,13 @@ struct ToyRenderConfig {
     float taa_feedback_motion     = 0.85f;   /**< History weight floor under fast camera motion. */
     float taa_sharpness           = 0.25f;   /**< Motion-gated high-frequency restore in the resolve; 0 disables. */
     float taa_variance_gamma      = 1.0f;    /**< History clip box half-width, in standard deviations of the 3x3 YCoCg neighbourhood. */
+    /** Reproject a pixel covered by a transparent surface (water, glass) at that surface's own
+     *  distance, read from the transparent pass's coverage attachment, rather than at the
+     *  depth-buffer surface behind it. Transparents write no depth and no motion vector, so
+     *  without it moving the camera slides water's history against the shore by the parallax
+     *  between the water and its bed, which reads as the water speeding up. Needs the
+     *  transparent pass and a perspective camera; RUNTIME. */
+    bool  taa_transparent_reproject = true;
 
     /**
      * @brief Replaces the image with one intermediate render buffer, or (debug_view ==

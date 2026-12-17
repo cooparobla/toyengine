@@ -936,10 +936,15 @@ void ToyRenderPipeline::build_post_chain_(coopa::gfx::pipeline::RenderPass* swap
             device_, allocator_, render_extent_.width, render_extent_.height,
             coopa::gfx::Format::R8_Unorm, coopa::gfx::engine::targets::kColorOnly);
         if (particle_pass_) particle_pass_->build_reactive(reactive_target_->render_pass_ref());
+        // And the transparent pass's coverage (nearest transparent's reciprocal distance), so
+        // water and glass are reprojected at their own distance rather than as the surface
+        // behind them (taa_transparent_reproject); unconditional like the other bindings, the
+        // per-frame push constant deciding whether it is read.
         taa_pass_->set_source_images(post_target_.color_image_object()->view_typed(),
                                      gbuffer_target_.depth_view_typed(),
                                      gbuffer_target_.g4_view_typed(),
-                                     reactive_target_->color_view_typed());
+                                     reactive_target_->color_view_typed(),
+                                     transparent_coverage_->view_typed());
     }
 
     // Single source of truth for everything downstream of post_target_/aa_target_ -- same

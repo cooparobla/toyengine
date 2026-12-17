@@ -45,6 +45,35 @@ float gfx_world_day(vec3 up, vec3 sun_to) {
     return smoothstep(-0.25, 0.35, dot(up, sun_to));
 }
 
+/// How much of the cosine-angle band below a point's horizon the world's own shadow fades
+/// across (gfx_world_sun_visible()): 1 - cos of about 3.6 degrees.
+const float GFX_WORLD_SUN_EDGE = 0.002;
+
+/// Whether a directional light reaches a point past the world itself: 1 where the ray toward it
+/// clears the world's sphere, 0 where the world stands in the way, soft over a few degrees.
+///
+/// The shadow maps reach only so far from the camera, and past them nothing else says that
+/// the far side of a curved world is in its own shadow. Ground facing away from a light is dark
+/// by its own N.L, but anything tilted toward a light under the horizon -- a wave's face, a
+/// cliff -- is lit by it at full strength, which reads as a bright line along every limb at
+/// night. The occluding sphere is the smaller of the world's radius and the point's own, so a
+/// point below the datum is shadowed once the light is under its horizon and a hilltop keeps
+/// the light until the sphere's limb hides it. 1 on a flat world.
+///
+/// @param p      World-space point.
+/// @param to     Unit direction TOWARD the light.
+/// @param frame  xyz = centre, w = radius; `w <= 0` is flat.
+float gfx_world_sun_visible(vec3 p, vec3 to, vec4 frame) {
+    if (frame.w <= 0.0) return 1.0;
+    vec3  rel = p - frame.xyz;
+    float b   = dot(rel, to);
+    if (b >= 0.0) return 1.0;   // over the point's horizon plane: nothing of the sphere between
+    float r2  = dot(rel, rel);
+    float occ = min(frame.w, sqrt(r2));
+    float d   = sqrt(max(r2 - b * b, 0.0));   // the ray's closest approach to the centre
+    return smoothstep(occ * (1.0 - GFX_WORLD_SUN_EDGE), occ, d);
+}
+
 /// Airmass of a ray leaving a point inside a shell: its path out through the top, as a
 /// multiple of the VERTICAL path from the same radius. 1 looking straight up.
 ///

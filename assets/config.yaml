@@ -195,6 +195,7 @@ render:
   taa_blending_weight: 0.99
   taa_feedback_motion: 0.85
   taa_sharpness: 0.25
+  taa_transparent_reproject: true
   taa_variance_gamma: 1.0
   taa_weight_scale: 30
   texel_aa: true

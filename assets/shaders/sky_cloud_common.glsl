@@ -78,7 +78,8 @@ layout(set = CLOUD_UBO_SET, binding = CLOUD_UBO_BINDING) uniform CloudFrame {
                       // y = contrast: how much a band's coverage differs from a zone's, 0..1.
                       // z = sharpness: >1 squares the belts off, <1 softens them.
                       // w = jet shear: how much faster a belt turns than the deck as a whole.
-    vec4 storms;      // x = how many of the four below are live. yzw unused.
+    vec4 storms;      // x = how many of the four below are live, y = 1 + the index of the one
+                      // drawn as a polygon (0 for none), z = that polygon's sides. w unused.
     // A cyclone: a swirl in the field plus a raised wall and a cleared eye. The same four
     // numbers are a hurricane on an earthlike world and a Great Red Spot on a giant.
     vec4 storm[4];      // xyz = unit direction from the world's centre to the eye, w = cos(angular radius)

@@ -123,7 +123,8 @@ COOPA_TEST(every_render_and_window_key_round_trips) {
             "  smaa_threshold: 0.05\n"
             "  smaa_max_search_steps: 24\n"
             "  taa_blending_weight: 0.8\n"
-            "  taa_weight_scale: 12.5\n");
+            "  taa_weight_scale: 12.5\n"
+            "  taa_transparent_reproject: false\n");
 
         expect(config.render.aa_mode == "taa", "AppConfig::load: aa_mode round-trips");
         expect(config.render.fxaa_subpixel == 0.5f, "AppConfig::load: fxaa_subpixel round-trips");
@@ -133,6 +134,7 @@ COOPA_TEST(every_render_and_window_key_round_trips) {
         expect(config.render.smaa_max_search_steps == 24, "AppConfig::load: smaa_max_search_steps round-trips");
         expect(config.render.taa_blending_weight == 0.8f, "AppConfig::load: taa_blending_weight round-trips");
         expect(config.render.taa_weight_scale == 12.5f, "AppConfig::load: taa_weight_scale round-trips");
+        expect(!config.render.taa_transparent_reproject, "AppConfig::load: taa_transparent_reproject round-trips");
     }
     {
         toy::core::AppConfig config = load_config_text("test_dof_config.yaml",

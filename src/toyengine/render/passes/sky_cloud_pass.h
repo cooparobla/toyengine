@@ -107,7 +107,7 @@ public:
         glm::vec4 albedo{0.9f, 0.9f, 0.9f, 0.0f};       ///< rgb thin-cloud albedo, w deep-tint onset (0 = never)
         glm::vec4 albedo_deep{0.9f, 0.9f, 0.9f, 0.0f};  ///< rgb the albedo the blend reaches
         glm::vec4 bands{0.0f};                          ///< x count, y contrast, z sharpness, w jet shear
-        glm::vec4 storms{0.0f};                         ///< x live storm count (0..kMaxStorms)
+        glm::vec4 storms{0.0f};                         ///< x live storm count (0..kMaxStorms), y 1 + the polygonal storm's index (0 none), z its sides
         glm::vec4 storm[kMaxStorms]{};                  ///< xyz unit direction to the eye, w cos(angular radius)
         glm::vec4 storm_spin[kMaxStorms]{};             ///< x swirl, y lift, z eye fraction, w wall boost
         /// x 1 when the coverage grid below is live (a curved world that set one), else 0.
@@ -159,6 +159,7 @@ public:
         glm::vec4 bands{0.0f};
         std::array<glm::vec4, kMaxStorms> storm{};
         std::array<glm::vec4, kMaxStorms> storm_spin{};
+        std::array<int, kMaxStorms>       storm_sides{};   ///< CloudFrameState::Storm::sides, per storm
         int       storm_count = 0;
         /// The coverage grid (see CloudFrameState::coverage_grid): live only on a curved world that set one.
         bool      cover_grid_live = false;

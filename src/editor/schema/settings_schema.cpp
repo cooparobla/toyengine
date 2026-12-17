@@ -248,6 +248,8 @@ const std::vector<SettingsGroup>& render_settings_groups() {
             .add(F(f_float("taa_sharpness", 0.25f, 0.01f, 0.0f, 2.0f), "Sharpen", "Restores detail TAA softens while moving; 0 disables"))
             .add(F(f_float("taa_variance_gamma", 1.0f, 0.05f, 0.1f, 8.0f), "History Clip Width",
                    "How far history may differ from the current frame before it is rejected (std devs); lower = less ghosting, more flicker"))
+            .add(F(f_bool("taa_transparent_reproject", true), "Track Transparent Surfaces",
+                   "Follow water and glass at their own distance instead of the surface behind them, so they do not slide while the camera moves"))
             .done());
 
         // =====================================================================================

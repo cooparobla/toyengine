@@ -85,6 +85,11 @@ const float WATER_BAKED_EDGE_PIXELS = 12.0;
 /// that Beer-Lambert saturates and every depth-keyed band switches off, small enough to stay
 /// well inside fp32 once fwidth() has differenced it.
 const float WATER_UNBOUNDED_DEPTH = 1.0e6;
+/// The share of the distance to land seen past a curved sea's limb read as the water's column
+/// there (see the fragment stage's depth block). Under the cosine of any view the oblique camera
+/// takes of a shore, so a bank seen across the water keeps the band it had; land across the
+/// limb is far enough off that the share of it is deep water.
+const float WATER_BEYOND_LIMB_SHARE = 0.35;
 // How far a local-frame body's shore foam band and contact fade narrow on water that carries
 // none of the body's waves, as a share of the body's own figures (see the fragment hook).
 const float WATER_CALM_SHORE = 0.17;
@@ -625,6 +630,20 @@ void gfx_surface_fragment(inout GfxTransparentSurface s) {
     // `depth` stays the water COLUMN: the shore, contact and foam bands below are about where
     // the bed meets the surface, which is a vertical question however the pixel is viewed.
     float depth    = ray_len * abs(dot(V, s.normal_ws));          // ~depth along the surface's up
+    // That projection collapses toward zero wherever the surface is seen edge-on -- all along the
+    // limb of a curved sea -- whatever lies behind it, and the shore and contact bands then draw
+    // a line of froth round the horizon. So on a curved world the column is also measured
+    // RADIALLY, from where the ray reached: below the surface that is this water's bed and the
+    // radial gap is its real depth; above it, the ray left the water past the limb and reached
+    // land standing beyond it, there is no bed under this pixel, and what is left to measure is
+    // how far off that land is. Whichever reads deeper wins, so a shore seen from an ordinary
+    // angle -- where the projection holds -- keeps exactly the bands it had.
+    if (lights.world_frame.w > 0.0) {
+        float scene_dist = length(view_pos.xyz) * max(ratio, 1.0);
+        vec3  reached    = camera.camera_pos - V * scene_dist;
+        float radial     = length(s.position_ws - lights.world_frame.xyz) - length(reached - lights.world_frame.xyz);
+        depth = max(depth, radial >= 0.0 ? radial : ray_len * WATER_BEYOND_LIMB_SHARE);
+    }
     // Nothing opaque behind this pixel: the view ray crossed the sea and left the planet for
     // space. A ring of the ocean does exactly that seen from orbit -- the sea's silhouette
     // stands a sea level further out than the bed's, so over that ring there is no bed at all.

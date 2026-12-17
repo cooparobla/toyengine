@@ -31,6 +31,10 @@ layout(set = 0, binding = 3) uniform sampler2D tex_velocity;
 // (rain, snow, sparks) write it, since nothing describes their motion to the reprojection. A
 // placeholder when pc.use_reactive is 0.
 layout(set = 0, binding = 4) uniform sampler2D tex_reactive;
+// NEAREST; the transparent pass's coverage attachment: the RECIPROCAL camera distance of the
+// nearest transparent surface (water, glass) over each pixel, 0 for none. A placeholder when
+// pc.transparent_proj.x is 0.
+layout(set = 0, binding = 5) uniform sampler2D tex_transparent;
 
 layout(push_constant) uniform PushConstants {
     mat4  reproject;        // prev UNjittered view-proj * inverse(current JITTERED view-proj)
@@ -44,6 +48,10 @@ layout(push_constant) uniform PushConstants {
     int   history_valid;    // 0 until both a history image and a previous matrix exist
     int   use_velocity;     // 1: tex_velocity carries per-object motion vectors (see above)
     int   use_reactive;     // 1: tex_reactive holds this frame's reactive mask
+    // The current projection's [0][0], [1][1], [2][2], [3][2], for rebuilding the depth of a
+    // transparent surface from its distance; x 0 = off (no transparents this frame, an
+    // orthographic camera, or taa_transparent_reproject off).
+    vec4  transparent_proj;
 } pc;
 
 layout(location = 0) out vec4 out_color;
@@ -167,6 +175,29 @@ void main() {
     if (d7 < closest) { closest = d7; closest_off = vec2( 0.0, -1.0); }
     if (d8 < closest) { closest = d8; closest_off = vec2( 1.0, -1.0); }
 
+    // A transparent surface nearer than all of that (water over its bed, glass over a room):
+    // reproject it instead, at its own distance. Transparents write no depth and no motion vector,
+    // so the buffer above describes what lies BEHIND the water -- and the water's history,
+    // fetched where the bed was last frame, slides against everything opaque by the parallax
+    // between the two whenever the camera moves. Camera motion only: what is drawn transparent is
+    // taken to hold still in the world, and the motion vector under it is the bed's.
+    bool transparent = false;
+    if (pc.transparent_proj.x > 0.0) {
+        float inv_dist = texture(tex_transparent, frag_uv).r;
+        if (inv_dist > 0.0) {
+            // This pixel's view ray per unit of view depth, through the unjittered projection
+            // (x/-z = (ndc.x - jitter.x) / P[0][0]), then the depth of the point at that distance.
+            vec2  t   = (uv_to_ndc(frag_uv) - pc.jitter_ndc) / pc.transparent_proj.xy;
+            float w   = (1.0 / inv_dist) / sqrt(1.0 + dot(t, t));   // -z_view
+            float ndc_z = -pc.transparent_proj.z + pc.transparent_proj.w / w;
+            if (ndc_z < closest) {
+                closest     = ndc_z;
+                closest_off = vec2(0.0);
+                transparent = true;
+            }
+        }
+    }
+
     vec2 motion_uv   = frag_uv + closest_off * texel_size;
     vec2 motion_ndc  = uv_to_ndc(motion_uv);
 
@@ -194,7 +225,7 @@ void main() {
     // history is fetched from where that object WAS rather than from where a static point
     // would have been. The sky (depth 1, nothing written to the velocity attachment) keeps
     // the camera-only result above.
-    if (pc.use_velocity != 0 && closest < 1.0) {
+    if (pc.use_velocity != 0 && closest < 1.0 && !transparent) {
         velocity = texture(tex_velocity, motion_uv).xy;
     }
     float velocity_px = length(velocity * pc.resolution);
@@ -251,6 +282,15 @@ void main() {
     float age_cap = mix(cap_still / (1.0 - cap_still), cap_motion / (1.0 - cap_motion), motion);
 
     float age = min(history.a, age_cap);
+    // Under motion the history is resampled between texels, and the filter blends a pixel a
+    // particle restarted (age 0, see the reactive mask below) with its neighbours' long ages --
+    // so the particle's image is fetched back carrying an age that keeps it, and trails behind
+    // it. The youngest texel of the footprint is the honest age of what was fetched. At rest
+    // the fetch is the exact texel and needs none of this.
+    if (pc.use_reactive != 0 && velocity_px > 0.0) {
+        vec4 ages = textureGather(tex_history, history_uv, 3);
+        age = min(age, min(min(ages.x, ages.y), min(ages.z, ages.w)));
+    }
     // A clip during MOTION is disocclusion evidence, so the accumulation restarts in
     // proportion to how far outside the box the history was. A clip at rest is just the
     // extreme phases of the jitter cycle exceeding the box near high-contrast features --

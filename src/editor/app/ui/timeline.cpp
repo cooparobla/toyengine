@@ -6,6 +6,7 @@
 #include "editor/app/editor_app.h"
 
 #include <toyengine/anim/animation_yaml.h>   // parse_clip
+#include <toyengine/rig/ik_components.h>          // IkComponent
 #include <toyengine/rig/skeletal_clip_loader.h>   // parse_skeletal_clip
 
 namespace toy {
@@ -110,6 +111,71 @@ int TimelinePanel::selected_animation_event() const {
 
 void TimelinePanel::select_animation_event(int index) {
     app_.anim_sel_event_ = index;
+}
+
+int TimelinePanel::bake_ik_to_clip_() {
+    toy::rig::Rig* rig = app_.pose_rig_component_();
+    if (!rig || !rig->owner || !app_.rig_pose_clip_.open()) return 0;
+    // Every solver on the rig object and under it, each once.
+    std::vector<toy::rig::IkComponent*> solvers;
+    rig->owner->for_each_recursive([&](const coopa::scene::SceneObject& obj) {
+        if (!obj.active()) return;
+        for (const auto& comp : obj.components()) {
+            if (auto* ik = dynamic_cast<toy::rig::IkComponent*>(comp.get()); ik && ik->rig() == rig) solvers.push_back(ik);
+        }
+    });
+    std::stable_sort(solvers.begin(), solvers.end(), [](const toy::rig::IkComponent* a, const toy::rig::IkComponent* b) {
+        if (a->priority != b->priority) return a->priority < b->priority;
+        return static_cast<int>(a->ik_kind()) < static_cast<int>(b->ik_kind());
+    });
+    if (solvers.empty()) {
+        app_.log_info("Bake IK: the rig has no IK to bake");
+        return 0;
+    }
+    const toy::rig::SkeletalClip clip = toy::rig::parse_skeletal_clip(app_.rig_pose_clip_.model.to_node());
+    const std::size_t n = rig->bone_count();
+    const int frames = std::max(1, static_cast<int>(std::round(app_.rig_pose_clip_.model.length * kAnimFps)));
+    std::vector<toy::rig::Rig::PoseChannel> held(n);
+    for (std::size_t i = 0; i < n; ++i) held[i] = rig->pose(i);
+
+    std::vector<std::vector<toy::rig::Rig::PoseChannel>> solved(static_cast<std::size_t>(frames) + 1);
+    std::vector<bool> moved(n, false);
+    for (int f = 0; f <= frames; ++f) {
+        for (std::size_t i = 0; i < n; ++i) rig->pose(i) = toy::rig::Rig::PoseChannel{};
+        apply_bone_pose(clip, static_cast<float>(f) / kAnimFps, rig);
+        std::vector<toy::rig::Rig::PoseChannel> before(n);
+        for (std::size_t i = 0; i < n; ++i) before[i] = rig->pose(i);
+        for (toy::rig::IkComponent* s : solvers) s->solve(0.0f);
+        auto& out = solved[static_cast<std::size_t>(f)];
+        out.resize(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            out[i] = rig->pose(i);
+            if (out[i].location != before[i].location || out[i].rotation != before[i].rotation || out[i].scale != before[i].scale) moved[i] = true;
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) rig->pose(i) = held[i];
+
+    int keyed = 0;
+    for (std::size_t i = 0; i < n; ++i) keyed += moved[i] ? 1 : 0;
+    if (keyed == 0) {
+        app_.log_info("Bake IK: no solver moves a bone over this clip");
+        return 0;
+    }
+    rig_pose_clip_edit_("Bake IK to Clip", [&](BoneClipModel& m) {
+        for (int f = 0; f <= frames; ++f) {
+            const float t = static_cast<float>(f) / kAnimFps;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (!moved[i]) continue;
+                const auto& pc = solved[static_cast<std::size_t>(f)][i];
+                const std::string& name = rig->bone_name(i);
+                m.set_key(name, "location", t, glm::vec4(pc.location, 0.0f));
+                m.set_key(name, "rotation", t, glm::vec4(pc.rotation.x, pc.rotation.y, pc.rotation.z, pc.rotation.w));
+                m.set_key(name, "scale", t, glm::vec4(pc.scale, 0.0f));
+            }
+        }
+    }, {});
+    app_.log_info("Bake IK: keyed " + std::to_string(keyed) + " bone(s) over " + std::to_string(frames + 1) + " frames");
+    return keyed;
 }
 
 ObjectId TimelinePanel::rig_of_(ObjectId id) const {
@@ -305,6 +371,7 @@ void TimelinePanel::anim_save_clip_() {
 void TimelinePanel::rig_pose_clip_edit_(const std::string& label, const std::function<void(BoneClipModel&)>& fn,
                                         const std::string& merge_key) {
     if (!app_.rig_pose_clip_.open()) return;
+    EditorApp::PoseUndoScope undo_scope{app_, label, app_.pose_snapshot_(), merge_key};
     BoneClipModel before = app_.rig_pose_clip_.model;
     fn(app_.rig_pose_clip_.model);
     if (app_.rig_pose_clip_.model == before) return;
@@ -502,7 +569,7 @@ void TimelinePanel::timeline_frame_(float dt) {
     // rig_pose_clip_ (Pose Mode on a toy::rig::Rig) -- independent of anim_clip_'s bookkeeping
     // since the two dope sheets are mutually exclusive but each keep their own state.
     if (app_.rig_pose_clip_dirty_ && app_.rig_pose_clip_.open()) { rig_pose_save_clip_(); app_.rig_pose_clip_dirty_ = false; }
-    if (!app_.ui().input().down[0]) app_.rig_pose_clip_.undo.end_merge();
+    if (!app_.ui().input().down[0]) { app_.rig_pose_clip_.undo.end_merge(); app_.pose_undo_end_merge_(); }
     // Preview: sample rig_pose_clip_ at the playhead onto the live rig, skipped while a bone
     // modal (G/R/S) is in flight so a hand-edit in progress is never stomped by the clip's keys.
     if (toy::rig::Rig* pr = app_.pose_rig_component_(); pr && app_.rig_pose_clip_.open() && !app_.bone_modal_.active()) {
@@ -826,6 +893,20 @@ void TimelinePanel::draw_timeline_(imm::Context& ctx, const imm::Box& hb, const 
             ctx.fill_rounded(b, hov ? ctx.style.button_hover : ctx.style.button);
             ctx.text_in(b, "Open Object Asset", ctx.style.text, 0.0f, true);
             ctx.tooltip("Open " + inst + "\nIts Timeline edits the clips every placed copy plays");
+            ctx.pop_id();
+            return;
+        }
+        // A character on a Rig is animated by bone, in Pose Mode -- a property Animator added
+        // here would address its bones as objects and move nothing.
+        if (sel && app_.pose_mode_target() != 0 && !app_.playing()) {
+            ctx.text_in({x, hb.y, 360, hb.h}, "A rigged character: its clips are keyed in Pose Mode", ctx.style.text_dim, 0.0f);
+            ctx.push_id("posemode");
+            const imm::Box b{x + 330, hb.y + 3, 120, bh};
+            bool hov = false, held = false;
+            if (ctx.invisible_button("enter", b, &hov, &held)) app_.set_interaction_mode(InteractionMode::Pose);
+            ctx.fill_rounded(b, hov ? ctx.style.button_hover : ctx.style.button);
+            ctx.text_in(b, "Pose Mode", ctx.style.text, 0.0f, true);
+            ctx.tooltip("Pose Mode\nPose the bones, press I to key them; the first key makes the clip");
             ctx.pop_id();
             return;
         }
@@ -1287,12 +1368,17 @@ void TimelinePanel::draw_bone_timeline_(imm::Context& ctx, const imm::Box& hb, c
                 bool on = st == app_.rig_pose_clip_.state;
                 if (ctx.menu_item(st, "", &on)) { app_.rig_pose_open_clip_(st); app_.anim_time_ = 0.0f; }
             }
+            ctx.menu_separator();
+            if (ctx.menu_item("New Clip", "", nullptr, true, I::Plus)) app_.rig_pose_new_clip_();
+            ctx.tooltip("New Clip\nAn empty skeletal clip on " + rig_name + ", opened for keying. Adds the "
+                        "SkeletalAnimator when the rig has none.");
             ctx.end_popup();
         }
         x += cw + 6;
     }
     if (!app_.rig_pose_clip_.open()) {
-        ctx.text_in({x, hb.y, 340, hb.h}, "Pose " + rig_name + ": select a bone and press I to key its pose", ctx.style.text_dim, 0.0f);
+        ctx.text_in({x, hb.y, 420, hb.h}, "Pose " + rig_name + ": select a bone and press I to key its pose into a new clip",
+                    ctx.style.text_dim, 0.0f);
         return;
     }
     auto icon_btn = [&](const char* id, I ic, const char* tip, bool on) {
@@ -1310,6 +1396,9 @@ void TimelinePanel::draw_bone_timeline_(imm::Context& ctx, const imm::Box& hb, c
     x += 62;
     if (icon_btn("rtl_key", I::Plus, "Insert Keyframe\nI: key the selected bones' location, rotation and scale", false)) {
         app_.rig_pose_insert_keys_();
+    }
+    if (icon_btn("rtl_rec", I::Play, "Auto-Key\nKey the selected bones every time a pose edit is confirmed", app_.anim_record_)) {
+        app_.anim_record_ = !app_.anim_record_;
     }
     if (icon_btn("rtl_all", I::Collection, "All Bones\nList every bone of the rig (off: the animated and selected ones)",
                  app_.rig_pose_show_all_)) {

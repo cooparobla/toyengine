@@ -282,4 +282,4 @@ Sources: `editor/app/ui/timeline.cpp`, `src/editor/anim/clip_model.h`, `src/edit
 `editor/app/ui/assets.cpp`, `editor/app/ui/properties.cpp`, `src/editor/app/editor_app.h`,
 `editor/app/ui/statusbar.cpp`, `src/editor/schema/component_schema.h`
 
-Previous: [Materials and textures](materials-and-textures.md) | Next: [UI designer](ui-designer.md)
+Previous: [Materials and textures](materials-and-textures.md) | Next: [Characters](characters.md)

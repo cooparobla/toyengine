@@ -27,6 +27,14 @@
 // the one shot that clicks a live widget names the panel type itself.
 #include <editor/app/ui/ui_canvas.h>
 
+#include <toyengine/rig/rig_component.h>
+
+#include <glm/gtc/quaternion.hpp>
+
+#include <cmath>
+#include <cstdlib>
+#include <optional>
+
 #include "editor/support/editor_session.h"
 
 COOPA_TEST_SUITE("docs");
@@ -775,6 +783,395 @@ COOPA_TEST(asset_panel_meshes) {
     d.rest();
     tick(d.e(), 30);
     d.capture();
+}
+
+// --- Characters (docs/editor/characters.md) ------------------------------------------------
+
+namespace {
+
+/** @brief A starter character in the scene, with the ids the character shots keep reaching for. */
+struct DocsCharacter {
+    ObjectId root = 0;
+    ObjectId body = 0;
+    glm::vec3 at{0.0f};   ///< Where the character stands.
+    std::string name;
+};
+
+/** @brief The direct child of `parent` called `name`, or 0. */
+ObjectId docs_child(DocsEditor& d, ObjectId parent, const std::string& name) {
+    ObjectId found = 0;
+    auto& doc = d.a().document();
+    doc.for_each_object([&](const Node& n, int) {
+        const ObjectId id = SceneDocument::id_of(n);
+        const std::optional<ObjectId> p = doc.parent_of(id);
+        if (p && *p == parent && get_string(n, "name") == name) found = id;
+    });
+    return found;
+}
+
+/** @brief Frames the character: its whole height by default, or closer on a point of it. */
+void docs_character_view(DocsEditor& d, const DocsCharacter& c, glm::vec3 offset = {0.0f, 0.0f, 0.9f},
+                         float distance = 4.4f, float yaw = 205.0f, float pitch = 8.0f) {
+    auto& cam = d.a().camera();
+    cam.focus = c.at + offset;
+    cam.yaw_deg = yaw;
+    cam.pitch_deg = pitch;
+    cam.distance = distance;
+    cam.apply();
+    tick(d.e(), 2);
+}
+
+/** @brief Replaces the starter scene's cube with Add > Character. */
+DocsCharacter docs_character(DocsEditor& d, const std::string& name = "character") {
+    DocsCharacter c;
+    auto& doc = d.a().document();
+    if (const ObjectId cube = object_named(d.a(), "cube")) {
+        doc.select(cube);
+        d.a().delete_selected();
+        tick(d.e(), 2);
+    }
+    c.root = d.a().create_character(name);
+    coopa::test::require(c.root != 0, "Add > Character made a character");
+    tick(d.e(), 14);   // the rig and the skinned body load asynchronously
+    c.body = docs_child(d, c.root, "body");
+    coopa::test::require(c.body != 0, "the character has its body");
+    glm::vec3 rot(0.0f), scl(1.0f);
+    doc.get_transform(c.root, c.at, rot, scl);
+    c.name = get_string(*doc.find(c.root), "name");
+    docs_character_view(d, c);
+    return c;
+}
+
+/** @brief The live Rig of the character. */
+toy::rig::Rig* docs_rig(DocsEditor& d, const DocsCharacter& c) {
+    auto* live = d.a().sync().live(c.root);
+    return live ? live->get_component<toy::rig::Rig>() : nullptr;
+}
+
+/** @brief A flared open tube from the waist to above the knee: a skirt, pinned at the top once it is a garment. */
+EditMesh docs_skirt_mesh() {
+    EditMesh m;
+    const int sides = 20, rings = 9;
+    for (int r = 0; r < rings; ++r) {
+        const float t = static_cast<float>(r) / static_cast<float>(rings - 1);
+        const float z = 0.99f - 0.47f * t;
+        const float radius = 0.20f + 0.12f * t;
+        for (int i = 0; i < sides; ++i) {
+            const float a = 6.2831853f * static_cast<float>(i) / static_cast<float>(sides);
+            m.positions.push_back({radius * std::cos(a), radius * 0.72f * std::sin(a), z});
+        }
+    }
+    for (int r = 0; r + 1 < rings; ++r) {
+        for (int i = 0; i < sides; ++i) {
+            const uint32_t a = static_cast<uint32_t>(r * sides + i);
+            const uint32_t b = static_cast<uint32_t>(r * sides + (i + 1) % sides);
+            Face f;
+            // Wound so the outside faces out with the rings running downward.
+            for (uint32_t v : {a, a + static_cast<uint32_t>(sides), b + static_cast<uint32_t>(sides), b}) {
+                f.corners.push_back(Corner{v, glm::vec2(0.0f), glm::vec4(1.0f), glm::vec3(0.0f), glm::vec4(0.0f), glm::vec3(0.0f)});
+            }
+            f.smooth = true;
+            m.faces.push_back(std::move(f));
+        }
+    }
+    m.sync_vertex_data();
+    return m;
+}
+
+/** @brief A mesh object at the character's feet, drawing `key` (a mesh file written first). */
+ObjectId docs_mesh_object(DocsEditor& d, const DocsCharacter& c, const std::string& object_name, const std::string& key,
+                          const EditMesh& mesh, glm::vec3 offset = glm::vec3(0.0f)) {
+    coopa::yaml::save_document(d.project.assets() / "meshes" / (key + ".yaml"), mesh_to_node(mesh));
+    auto& doc = d.a().document();
+    Node obj = doc.make_object(object_name);
+    Node renderer = default_component("MeshRenderer");
+    renderer["mesh_path"] = Node(key);
+    obj["components"].as_seq().push_back(renderer);
+    const ObjectId id = doc.add_object(obj);
+    doc.set_transform(id, c.at + offset, glm::vec3(0.0f), glm::vec3(1.0f), "Place");
+    d.a().sync().rebuild(d.e(), doc);
+    tick(d.e(), 12);
+    return id;
+}
+
+/** @brief Object > Parent > Make Garment on a skirt round the character. Leaves Cloth Paint open. */
+ObjectId docs_garment(DocsEditor& d, const DocsCharacter& c) {
+    const ObjectId skirt = docs_mesh_object(d, c, "skirt", c.name + "_skirt", docs_skirt_mesh());
+    auto& doc = d.a().document();
+    doc.select(c.root);
+    doc.select(skirt, true);
+    coopa::test::require(d.a().make_garment_from_selection(), "Make Garment ran");
+    tick(d.e(), toy::core::Engine::kFillDebounceFrames + 4);
+    return skirt;
+}
+
+/** @brief Pose Mode's Add IK on both hands. Leaves Object Mode, and returns the right hand's target. */
+ObjectId docs_hand_ik(DocsEditor& d, const DocsCharacter& c) {
+    auto& doc = d.a().document();
+    doc.select(c.root);
+    coopa::test::require(d.a().set_interaction_mode(InteractionMode::Pose), "Pose Mode opens");
+    toy::rig::Rig* rig = docs_rig(d, c);
+    coopa::test::require(rig != nullptr && rig->is_loaded(), "the rig is live");
+    const ObjectId target = d.a().add_ik_to_pose_bone(rig->find_bone("hand_r"));
+    coopa::test::require(target != 0, "Add IK made a target");
+    d.a().mirror_pose_ik();
+    d.a().set_interaction_mode(InteractionMode::Object);
+    d.a().sync().rebuild(d.e(), doc);
+    tick(d.e(), 12);
+    return target;
+}
+
+/** @brief Moves `id` by `delta` in its parent's space. */
+void docs_nudge(DocsEditor& d, ObjectId id, glm::vec3 delta) {
+    auto& doc = d.a().document();
+    glm::vec3 p(0.0f), r(0.0f), s(1.0f);
+    doc.get_transform(id, p, r, s);
+    doc.set_transform(id, p + delta, r, s, "Move");
+    d.a().sync().apply(d.e(), doc, {ChangeScope::Transform, id});
+    tick(d.e(), 6);
+}
+
+/** @brief Keys the head turned `degrees` at `time`, in Pose Mode. */
+void docs_key_head(DocsEditor& d, const DocsCharacter& c, float time, float degrees) {
+    d.a().set_animation_time(time);
+    tick(d.e(), 2);
+    toy::rig::Rig* rig = docs_rig(d, c);
+    coopa::test::require(rig != nullptr && rig->is_loaded(), "the rig is live");
+    const int head = rig->find_bone("head"), neck = rig->find_bone("neck");
+    d.a().select_pose_bones({neck, head});
+    rig->pose(static_cast<std::size_t>(head)).rotation = glm::angleAxis(glm::radians(degrees), glm::vec3(0.0f, 0.0f, 1.0f));
+    rig->pose(static_cast<std::size_t>(neck)).rotation = glm::angleAxis(glm::radians(degrees * 0.4f), glm::vec3(0.0f, 0.0f, 1.0f));
+    d.a().insert_pose_keys();
+    tick(d.e(), 2);
+}
+
+/** @brief A small cap on the head, riding the head bone, with hair growing from it. */
+ObjectId docs_hair(DocsEditor& d, const DocsCharacter& c) {
+    // The top and back of a sphere round the head: hair grows from a scalp, not from a face.
+    const EditMesh ball = make_uv_sphere(0.105f, 16, 10);
+    EditMesh cap;
+    cap.positions = ball.positions;
+    for (std::size_t f = 0; f < ball.faces.size(); ++f) {
+        const glm::vec3 centre = ball.face_center(f);
+        if (centre.z > 0.0f || (centre.y < -0.02f && centre.z > -0.06f)) cap.faces.push_back(ball.faces[f]);
+    }
+    cap.sync_vertex_data();
+    const ObjectId id = docs_mesh_object(d, c, "hair_cap", c.name + "_hair_cap", cap, {0.0f, 0.0f, 1.665f});
+    coopa::test::require(d.a().parent_to_bone(id, c.root, "head"), "the cap rides the head bone");
+    tick(d.e(), 8);
+    d.a().document().select(id);
+    coopa::test::require(d.a().add_hair_to_selection(), "Add Hair ran");
+    // A little longer and heavier than the default crop, so it reads as hair at this distance.
+    auto& doc = d.a().document();
+    const int hair = doc.find_component(id, "Hair");
+    Node comp = doc.find(id)->at("components").as_seq()[static_cast<std::size_t>(hair)];
+    comp["length"] = make_float(0.16);
+    comp["droop"] = make_float(2.2);
+    doc.set_component(id, hair, comp, "Shape Hair");
+    d.a().sync().rebuild(d.e(), doc);
+    tick(d.e(), 40);
+    return id;
+}
+
+} // namespace
+
+// The starter character just added: body, skeleton, and the Adjust Last Operation panel.
+COOPA_TEST(character_starter) {
+    require_shot_dir();
+    DocsEditor d("character_starter", "scenes/main/scene.yaml", {}, true);
+    const DocsCharacter c = docs_character(d);
+    expect(d.a().document().primary() == c.root, "the new character is selected");
+    d.rest();
+    tick(d.e(), 6);
+    d.capture();
+}
+
+// The skeleton in Edit Mode, a mirrored pair just extruded from the head.
+COOPA_TEST(character_rig_edit) {
+    require_shot_dir();
+    DocsEditor d("character_rig_edit", "scenes/main/scene.yaml", {}, true);
+    const DocsCharacter c = docs_character(d);
+    d.a().document().select(c.root);
+    coopa::test::require(d.a().set_interaction_mode(InteractionMode::Edit), "Edit Mode opens the skeleton");
+    d.a().select_rig_bone(d.a().rig_edit_model().find_bone("head"));
+    d.a().extrude_selected_rig_bone_mirrored();
+    tick(d.e(), 4);
+    docs_character_view(d, c, {0.0f, 0.0f, 1.15f}, 3.2f);
+    d.in->move(d.vb().center());
+    d.in->key(coopa::input::Key::N);   // the bone sidebar
+    d.rest();
+    tick(d.e(), 6);
+    d.capture();
+}
+
+// Weight Paint on the body, the right upper arm's group picked from its bone.
+COOPA_TEST(character_weight_paint) {
+    require_shot_dir();
+    DocsEditor d("character_weight_paint", "scenes/main/scene.yaml", {}, true);
+    const DocsCharacter c = docs_character(d);
+    d.a().document().select(c.body);
+    coopa::test::require(d.a().set_interaction_mode(InteractionMode::WeightPaint), "Weight Paint opens on the body");
+    tick(d.e(), toy::core::Engine::kFillDebounceFrames + 4);
+    docs_character_view(d, c, {0.0f, 0.0f, 1.1f}, 3.4f);
+    toy::rig::Rig* rig = docs_rig(d, c);
+    coopa::test::require(rig != nullptr && rig->is_loaded(), "the rig is live");
+    const int arm = rig->find_bone("upper_arm_r");
+    const glm::mat4 w = rig->world_matrix(static_cast<std::size_t>(arm));
+    const glm::vec3 mid = glm::vec3(w * glm::vec4(0.0f, rig->bone_length(static_cast<std::size_t>(arm)) * 0.5f, 0.0f, 1.0f));
+    glm::vec2 px;
+    if (d.e().world_to_window(mid, px)) {
+        expect(d.a().pick_weight_group_at(px / d.in->scale), "a bone was under the pick");
+        d.in->move(px / d.in->scale + glm::vec2(60.0f, 10.0f), 3);
+    }
+    tick(d.e(), 6);
+    d.capture();
+}
+
+// Cloth Paint on a skirt just made into a garment: Max Distance, pinned at the top.
+COOPA_TEST(character_cloth_paint) {
+    require_shot_dir();
+    DocsEditor d("character_cloth_paint", "scenes/main/scene.yaml", {}, true);
+    const DocsCharacter c = docs_character(d);
+    docs_garment(d, c);
+    expect(d.a().interaction_mode() == InteractionMode::ClothPaint, "Make Garment opened Cloth Paint");
+    docs_character_view(d, c, {0.0f, 0.0f, 0.75f}, 2.6f, 215.0f, 6.0f);
+    d.rest();
+    tick(d.e(), 8);
+    d.capture();
+}
+
+// The garment simulating in the editor, with the body's colliders drawn.
+COOPA_TEST(character_cloth_preview) {
+    require_shot_dir();
+    DocsEditor d("character_cloth_preview", "scenes/main/scene.yaml", {}, true);
+    const DocsCharacter c = docs_character(d);
+    const ObjectId skirt = docs_garment(d, c);
+    d.a().preview_cloth_simulation(true);
+    d.a().sync().rebuild(d.e(), d.a().document());
+    tick(d.e(), 90);
+    d.a().document().select(skirt);
+    docs_character_view(d, c, {0.0f, 0.0f, 0.75f}, 3.4f, 215.0f, 6.0f);
+    d.rest();
+    tick(d.e(), 10);
+    d.capture();
+}
+
+// IK on both hands; the right hand's target raised, the arm following it in the editor.
+COOPA_TEST(character_ik) {
+    require_shot_dir();
+    DocsEditor d("character_ik", "scenes/main/scene.yaml", {}, true);
+    const DocsCharacter c = docs_character(d);
+    const ObjectId target = docs_hand_ik(d, c);
+    docs_nudge(d, target, {0.12f, 0.22f, 0.5f});
+    d.a().document().select(target);
+    docs_character_view(d, c, {0.0f, 0.0f, 1.1f}, 3.4f);
+    d.rest();
+    tick(d.e(), 10);
+    d.capture();
+}
+
+// Pose Mode with the Timeline's bone rows: the head keyed at two frames.
+COOPA_TEST(character_pose_timeline) {
+    require_shot_dir();
+    DocsEditor d("character_pose_timeline", "scenes/main/scene.yaml", {}, true);
+    const DocsCharacter c = docs_character(d);
+    d.a().document().select(c.root);
+    coopa::test::require(d.a().set_interaction_mode(InteractionMode::Pose), "Pose Mode opens");
+    d.a().show_timeline();
+    tick(d.e(), 4);
+    docs_key_head(d, c, 0.0f, 0.0f);
+    docs_key_head(d, c, 0.5f, 35.0f);
+    docs_key_head(d, c, 1.0f, 0.0f);
+    d.a().set_animation_time(0.5f);
+    docs_character_view(d, c, {0.0f, 0.0f, 1.15f}, 3.0f);
+    d.rest();
+    tick(d.e(), 20);
+    d.capture();
+}
+
+// Hair growing from a cap that rides the head bone.
+COOPA_TEST(character_hair) {
+    require_shot_dir();
+    DocsEditor d("character_hair", "scenes/main/scene.yaml", {}, true);
+    const DocsCharacter c = docs_character(d);
+    docs_hair(d, c);
+    docs_character_view(d, c, {0.0f, 0.0f, 1.45f}, 1.9f);
+    d.rest();
+    tick(d.e(), 20);
+    d.capture();
+}
+
+// Not a screenshot: builds assets/scenes/animation/character_authoring_demo through the editor --
+// the starter character with a garment, hair, hand IK and a keyed clip -- saves it, and copies
+// the scene and the files it made into CHARACTER_DEMO_OUT (an assets/ folder). The scene is the
+// editor's own saved output, so it is in the saver's canonical form.
+COOPA_TEST(character_authoring_demo_scene) {
+    const char* out_env = std::getenv("CHARACTER_DEMO_OUT");
+    coopa::test::require(out_env != nullptr && *out_env, "CHARACTER_DEMO_OUT names the assets folder to write into");
+    setenv("DOCS_SHOT_DIR", coopa::test::scratch_dir("docs_character_demo_shots").string().c_str(), 0);
+    DocsEditor d("character_authoring_demo_scene", "scenes/main/scene.yaml", {}, true);
+    auto& doc = d.a().document();
+    const DocsCharacter c = docs_character(d, "demo_hero");
+
+    docs_garment(d, c);
+    d.a().set_interaction_mode(InteractionMode::Object);
+    tick(d.e(), 6);
+    docs_hair(d, c);
+    const ObjectId target = docs_hand_ik(d, c);
+    docs_nudge(d, target, {0.10f, 0.20f, 0.40f});
+
+    doc.select(c.root);
+    coopa::test::require(d.a().set_interaction_mode(InteractionMode::Pose), "Pose Mode opens");
+    docs_key_head(d, c, 0.0f, -30.0f);
+    docs_key_head(d, c, 1.0f, 30.0f);
+    docs_key_head(d, c, 2.0f, -30.0f);
+    d.a().set_interaction_mode(InteractionMode::Object);
+    tick(d.e(), 6);
+
+    // The starter scene's camera frames a whole room; bring it in so the character fills the
+    // view when the scene runs. Moved along its own line of sight, so it keeps its aim.
+    if (const ObjectId camera = object_named(d.a(), "camera")) {
+        glm::vec3 p(0.0f), r(0.0f), s(1.0f);
+        if (doc.get_transform(camera, p, r, s)) {
+            const glm::vec3 look_at = c.at + glm::vec3(0.0f, 0.0f, 0.9f);
+            doc.set_transform(camera, look_at + (p - look_at) * 0.38f, r, s, "Frame Character");
+        }
+    }
+
+    // The clip plays on its own when the scene runs.
+    const int ci = doc.find_component(c.root, "SkeletalAnimator");
+    coopa::test::require(ci >= 0, "the first key gave the character a SkeletalAnimator");
+    Node animator = doc.find(c.root)->at("components").as_seq()[static_cast<std::size_t>(ci)];
+    coopa::test::require(animator.contains("states") && !animator.at("states").as_seq().empty(), "...with a clip state");
+    const std::string state = get_string(animator.at("states").as_seq().front(), "name");
+    const std::string clip_rel = get_string(animator.at("states").as_seq().front(), "clip");
+    animator["auto_play"] = Node(state);
+    doc.set_component(c.root, ci, animator, "Auto Play");
+    // Saved under its own name, so the scene carries it rather than the starter scene's.
+    const fs::path demo_rel = fs::path("scenes") / "animation" / "character_authoring_demo" / "scene.yaml";
+    coopa::test::require(d.a().save_scene_as(d.project.assets() / demo_rel), "the scene saved");
+    tick(d.e(), 4);
+
+    const fs::path out(out_env);
+    const fs::path from = d.project.assets();
+    auto copy = [&](const fs::path& rel_from, const fs::path& rel_to) {
+        coopa::test::require(fs::exists(from / rel_from), "the editor wrote " + rel_from.string());
+        fs::create_directories((out / rel_to).parent_path());
+        fs::copy_file(from / rel_from, out / rel_to, fs::copy_options::overwrite_existing);
+        std::cout << "    wrote " << (out / rel_to).string() << "\n";
+    };
+    copy(demo_rel, demo_rel);
+    {
+        // Save As keeps the scene's own name; the demo is named after its folder.
+        Node saved = coopa::yaml::load_document(out / demo_rel);
+        saved["scene"]["scene_name"] = Node(std::string("character_authoring_demo"));
+        coopa::yaml::save_document(out / demo_rel, saved);
+    }
+    copy(fs::path("rigs") / (c.name + ".yaml"), fs::path("rigs") / (c.name + ".yaml"));
+    copy(clip_rel, clip_rel);
+    for (const std::string& mesh : {c.name, c.name + "_skirt", c.name + "_hair_cap"}) {
+        copy(fs::path("meshes") / (mesh + ".yaml"), fs::path("meshes") / "characters" / (mesh + ".yaml"));
+    }
 }
 
 } // namespace toy::editor::testing

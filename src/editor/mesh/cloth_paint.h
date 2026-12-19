@@ -74,6 +74,17 @@ void mirror_cloth_channel(EditMesh& m, ClothChannel ch, int axis);
 void gradient_cloth_channel(EditMesh& m, ClothChannel ch, const glm::vec3& from,
                             const glm::vec3& to, float lo, float hi);
 
+/**
+ * @brief mirror_cloth_channel() for a mesh that is only nearly symmetric: a vertex with no
+ *        exact mirror image takes the value of the vertex nearest its mirrored position,
+ *        when one lies within `tolerance`.
+ * @return How many vertices had no partner within `tolerance` and kept their own value.
+ */
+size_t mirror_cloth_channel_nearest(EditMesh& m, ClothChannel ch, int axis, float tolerance);
+
+/** @brief Copies channel `from` onto channel `to`, clamped to `to`'s limit. */
+void copy_cloth_channel(EditMesh& m, ClothChannel from, ClothChannel to);
+
 /** @brief Removes every cloth channel (the mesh stops being cloth-paintable). */
 void clear_cloth_channels(EditMesh& m);
 

@@ -89,7 +89,11 @@ Three modes, all of them the `.toy` file's `engine:` block, all materialised by 
 - **own** (`engine.link` project-relative, `engine.mode: own`) -- `engine/` is this project's
   own clone of `engine.source`, independent of every checkout on this machine, which is what a
   project that has to build on another one wants. `toyhub own . [--ref R] [--branch B]`;
-  move it to another ref with `toyhub upgrade . [--ref R]`.
+  move it to another ref with `toyhub own . --ref R`.
+
+`toyhub upgrade .` brings the engine forward in any mode: a linked checkout is fast-forwarded,
+an engine branch takes in `main` (or `--ref R`; `--rebase` to rebase), and a branchless engine
+moves to its branch's latest. `bin/toyproject update` does that, then syncs these scripts.
 
 Each of those is one step: it takes the mode the project is in now apart -- a clone in `.libs/`,
 an engine worktree (removed from the checkout that owns it; its branch and commits stay there),

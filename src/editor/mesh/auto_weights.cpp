@@ -1,6 +1,7 @@
 #include "editor/mesh/auto_weights.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace toy {
 namespace editor {
@@ -77,6 +78,29 @@ AutoWeightReport add_empty_bone_groups(EditMesh& m, const std::vector<BoneSegmen
     report.groups = prepare_bone_groups(m, bones, report.foreign_groups).size();
     clear_explicit_palette(m);
     return report;
+}
+
+void bake_transform(EditMesh& m, const glm::mat4& xf) {
+    for (glm::vec3& p : m.positions) p = glm::vec3(xf * glm::vec4(p, 1.0f));
+    const glm::mat3 linear(xf);
+    const float det = glm::determinant(linear);
+    if (std::abs(det) < 1e-12f) return;
+    const glm::mat3 normal_xf = glm::transpose(glm::inverse(linear));
+    auto direction = [](const glm::mat3& by, const glm::vec3& d) {
+        const glm::vec3 out = by * d;
+        const float len = glm::length(out);
+        return len > 1e-12f ? out / len : d;
+    };
+    for (Face& f : m.faces) {
+        for (Corner& c : f.corners) {
+            if (glm::length(c.normal) > 0.0f) c.normal = direction(normal_xf, c.normal);
+            if (glm::length(c.ref_normal) > 0.0f) c.ref_normal = direction(normal_xf, c.ref_normal);
+            if (glm::length(glm::vec3(c.tangent)) > 0.0f) {
+                c.tangent = glm::vec4(direction(linear, glm::vec3(c.tangent)), det < 0.0f ? -c.tangent.w : c.tangent.w);
+            }
+        }
+        if (det < 0.0f) std::reverse(f.corners.begin(), f.corners.end());
+    }
 }
 
 } // namespace editor

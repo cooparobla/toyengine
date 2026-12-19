@@ -90,6 +90,24 @@ public:
     /// @brief Copies `guide` beside itself, with its shape, and draws the copy.
     ObjectId duplicate_hair_guide_(ObjectId guide);
 
+    /**
+     * @brief Adds the mirror image, across the hair object's X = 0 plane, of every guide of
+     *        `hair_id` that does not lie on that plane.
+     * @return How many guides were added.
+     */
+    int mirror_hair_guides_(ObjectId hair_id);
+
+    /**
+     * @brief Scales every guide of `hair_id` about its first point (the root) by `factor`:
+     *        longer above 1, shorter below.
+     * @return How many guides were changed.
+     */
+    int scale_hair_guides_(ObjectId hair_id, float factor);
+
+    /** @brief The guide curves of `hair_id`: every Curve under the object its `guides:` names,
+     *         looked for under the hair object first and then anywhere in the scene. */
+    std::vector<ObjectId> hair_guides_(ObjectId hair_id);
+
     /// @brief Deletes `guide` and moves the Pen to a neighbour -- the one after it, or the one
     ///        before when it was last. Deleting the only guide leaves the Pen detached rather
     ///        than pointed at an object that no longer exists.

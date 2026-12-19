@@ -74,9 +74,17 @@ public:
     /// @brief Builds/rebuilds entries, skins targets, gathers colliders and solves.
     void execute(coopa::scene::Scene& scene, const coopa::scene::FrameContext& ctx) override;
 
-    /// @brief False: in edit mode the garment shows its plain skinned pose (and Cloth Paint
-    ///        needs the undeformed mesh anyway).
-    bool runs_in_edit_mode() const override { return false; }
+    /// @brief Whether garments simulate while the scene is not simulating. Off by default: in
+    ///        edit mode a garment shows its plain skinned pose, which is the mesh Cloth Paint
+    ///        paints. An editor turns it on to preview the painted behaviour without Play.
+    bool runs_in_edit_mode() const override { return edit_preview_; }
+
+    /**
+     * @brief Turns the edit-mode simulation preview on or off.
+     * @param on True: garments simulate in edit mode, against the rig's current pose.
+     */
+    void set_edit_preview(bool on) { edit_preview_ = on; }
+    bool edit_preview() const { return edit_preview_; }
 
     /**
      * @brief True when this system owns `smr`'s per-frame deform -- a live entry sits on the
@@ -130,6 +138,8 @@ public:
     std::vector<coopa::physx::cloth::ClothCollider> bone_colliders(const std::string& key) const;
 
 private:
+    bool edit_preview_ = false;   ///< See set_edit_preview().
+
     /// Everything derived for one garment. Keyed by state_key(), never by a pointer.
     struct Entry {
         std::uint64_t build_hash = 0;         ///< Topology inputs the build is valid for.

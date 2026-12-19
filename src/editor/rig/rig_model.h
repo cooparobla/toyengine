@@ -99,8 +99,8 @@ struct RigModel {
 
     /**
      * @brief Renames bone `i`. Fails (returns false, no change) if `to` is empty or already taken
-     *        by another bone. The caller is responsible for repointing referrers (see
-     *        rig_referrers.h) -- this only touches the model itself.
+     *        by another bone. The caller is responsible for repointing referrers
+     *        (Project::rename_rig_bone_everywhere) -- this only touches the model itself.
      */
     bool rename_bone(int i, const std::string& to);
 

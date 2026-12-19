@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# toy <command> [args...] -- set up and manage toyengine projects.
+#
+#   toy new mygame --worktree               a project with an engine worktree of its own
+#   toy new mygame --worktree --base planetoy     ...branched off planetoy's engine work
+#   toy adopt ~/git/oldgame                 make a folder a project, and bring it up to date
+#   toy doctor mygame --fix                 check it over, run the safe repairs
+#   toy sync mygame --diff                  what the engine's project template has that it lacks
+#   toy worktrees                           every engine worktree, and the project each is for
+#   toy projects                            every listed project, its engine, its state
+#   toy editor mygame                       open it
+#   toy --help                              every command
+#
+# A launcher, nothing more: the command line itself is python/src/toyproject/cli/, run in the
+# uv-managed environment that ships with this checkout (python/.venv, created on first use), and
+# every operation that creates a project or moves its engine is carried out by tools/toyhub
+# beside this file -- which the GUI hub drives too, so there is one definition of what a project
+# is. `toyhub install` symlinks both this and toyhub into ~/.local/bin.
+#
+# TOYENGINE_DIR overrides which checkout answers, for a project built against another one.
+set -euo pipefail
+
+# Resolve symlinks (toyhub install) to find the engine checkout this belongs to.
+_self="${BASH_SOURCE[0]}"
+while [[ -L "$_self" ]]; do
+    _t="$(readlink "$_self")"
+    [[ "$_t" = /* ]] && _self="$_t" || _self="$(dirname "$_self")/$_t"
+done
+ENGINE_DIR="$(cd "$(dirname "$_self")/.." && pwd)"
+
+for _p in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
+    if [[ -d "$_p" && ":$PATH:" != *":$_p:"* ]]; then PATH="$_p:$PATH"; fi
+done
+export PATH
+
+command -v uv >/dev/null 2>&1 || {
+    echo "toy: uv is not installed (it manages the Python environment): https://docs.astral.sh/uv/" >&2
+    exit 1
+}
+[[ -d "$ENGINE_DIR/python" ]] || {
+    echo "toy: $ENGINE_DIR/python is missing -- is $ENGINE_DIR a full toyengine checkout?" >&2
+    exit 1
+}
+
+# --project, not --directory: it selects the environment without moving the working directory, so
+# a relative project path and a bare `toy doctor` both still resolve from where this was run.
+exec uv run --quiet --project "$ENGINE_DIR/python" toy ${1+"$@"}

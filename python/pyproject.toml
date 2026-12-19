@@ -13,7 +13,11 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]
-toyproject = "toyproject.__main__:main"
+# Two names, one command line (toyproject.cli): `toyproject` because that is what a project is
+# called and what every project's bin/toyproject reaches, `toy` because `toy doctor mygame` is
+# what gets typed.
+toyproject = "toyproject.cli:main"
+toy = "toyproject.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
 # bin/toyproject <command> [args...]
 #
-# The asset API's own command line, run against this project.
+# The toyengine project command line, run against this project. Two halves:
+#
+#   bin/toyproject doctor                    check this project over, and name what fixes it
+#   bin/toyproject doctor --fix              run the safe repairs
+#   bin/toyproject sync                      what the engine's project template has that these
+#                                            scripts do not (--write applies it)
+#   bin/toyproject worktrees                 every engine worktree, and the project each is for
+#   bin/toyproject update                    engine forward, scripts synced, then checked
 #
 #   bin/toyproject info                      where this project is, and what its assets hold
 #   bin/toyproject new-scene effects/my_demo  write a loadable starter scene
 #
+# `doctor` is the one to run when something about the project itself looks wrong -- a dangling
+# .libs/toyengine, an engine worktree on an unexpected branch, scripts from an older engine.
+# `sync` is how those scripts (build.sh, run.sh, .toyenv.sh, bin/) catch up with the engine:
+# they were copied in when the project was made and are never overwritten after.
+#
 # `info` is the quick way to confirm a generator will find the project you think it will --
 # it prints the root it resolved, the engine behind .libs/toyengine, and a file count per
 # asset kind. For anything beyond these, write a script and run it with bin/toypy.
+#
+# `--help` after any command explains it. The project-wide operations (creating a project,
+# switching its engine between a shared checkout, its own worktree and its own clone) are
+# .libs/toyengine/tools/toyhub, which this drives.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/../.toyenv.sh"
 

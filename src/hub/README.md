@@ -17,6 +17,17 @@ with its output streamed into the log drawer — so the CLI and the GUI can neve
 what a project is. Only the cheap synchronous parts are native: reading the project list and
 settings, and forgetting a project.
 
+`tools/toy` ([`python/`](../../python/README.md)) is the other front end over the same script,
+and is where project operations the hub has no button for live: `toy sync` brings an existing
+project's scripts up to date with `templates/project/`, `toy doctor` reports what is wrong with
+a project and what fixes it, `toy worktrees` lists every engine worktree with the project it
+belongs to, and `toy update --all` brings every listed project current (engine forward, scripts
+synced, doctor run). Candidates for hub pages, should they be wanted — and already driveable
+from one as `Task`s, exactly as toyhub is. The row menu's "Copy as New Project..." is `toyhub copy`
+(renamed throughout, a fresh git repository, a new engine branch off the source's); its one
+engine-update item is
+`toyhub upgrade` alone; its label says what that does in the project's mode.
+
 **The hub does not build.** Building is the editor's job (Build > Refresh). The hub builds a
 project only the first time it is opened — since the editor it opens is part of that build — or
 on "Rebuild (clean)" when that build is broken.
@@ -49,7 +60,7 @@ A project row's **...** menu and the New / Add dialog offer the same three choic
 | Choice | Command | What the project builds |
 |---|---|---|
 | Share a checkout | `toyhub link <dir> [<engine>]` | `.libs/toyengine` symlinks a checkout shared with every other linked project |
-| Its own worktree | `toyhub worktree <dir> [--branch B]` | `<project>/engine` is a git worktree of that checkout, on a branch named after the project |
+| Its own worktree | `toyhub worktree <dir> [--branch B] [--base R]` | `<project>/engine` is a git worktree of that checkout, on a branch named after the project, started at `--base` (any branch, tag or commit — another project's engine branch included) |
 | Its own clone | `toyhub own <dir> [--ref R]` | `<project>/engine` is the project's own clone, independent of every checkout on this machine |
 
 `HubProject::mode()` is what the badge, its tooltip and the menu read; the script is the only

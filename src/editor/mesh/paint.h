@@ -52,6 +52,9 @@ struct PaintSettings {
     float weight = 1.0f;                       ///< Weight Paint: the weight Draw lays down.
     bool front_faces_only = true;
     bool auto_normalize = false;               ///< Weight Paint: keep each vertex's weights summing to 1.
+    /// Weight Paint: groups whose weights no stroke may change -- neither by painting them nor
+    /// by Auto Normalize rescaling them to make room for the painted group.
+    std::vector<uint32_t> locked_groups;
     MirrorSettings symmetry{{true, false, false}, false};
 };
 
@@ -92,6 +95,14 @@ void vertex_paint_dab(EditMesh& m, const SculptCache& cache, const VertexGrid& g
  *        (Blender's Auto Normalize). A vertex in no other group keeps its weight as it is.
  */
 void normalize_vertex_weights(EditMesh& m, uint32_t v, uint32_t locked);
+
+/**
+ * @brief normalize_vertex_weights() with more groups held fixed: `keep` and every group in
+ *        `locked` keep their weights, and the rest are scaled to fill what is left of 1.
+ *
+ * When the fixed groups already sum past 1 the rest are scaled to nothing, never negative.
+ */
+void normalize_vertex_weights(EditMesh& m, uint32_t v, uint32_t keep, const std::vector<uint32_t>& locked);
 
 /** @brief One Weight Paint dab on vertex group `group`. Appends the painted vertices to `changed`. */
 void weight_paint_dab(EditMesh& m, const SculptCache& cache, const VertexGrid& grid, const PaintSettings& s,
@@ -152,9 +163,8 @@ void mirror_weights(EditMesh& m, int axis, bool flip_group_names = true);
 /**
  * @brief The opposite-side name of a vertex group, or an empty string when it has no side.
  *
- * Recognises a leading or trailing l/r/left/right in either case, separated by `.`, `_`, `-`
- * or a space, keeping the separator and the capitalisation: "Arm.L" -> "Arm.R",
- * "left_leg" -> "right_leg".
+ * The rule is mirrored_bone_name()'s (rig/bone_names.h), the one bones are paired by:
+ * "Arm.L" -> "Arm.R", "left_leg" -> "right_leg".
  */
 std::string flipped_group_name(const std::string& name);
 

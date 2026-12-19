@@ -401,6 +401,13 @@ A `.toy` with no `link:` at all is the one remaining shape without an engine of 
 clones `engine.ref` into `.libs/toyengine`, and `toyhub upgrade <dir> [--ref R]` re-pins it. The
 three modes above are what `toyhub new`/`add` and the hub offer.
 
+`toyhub upgrade <dir>` brings any project's engine forward as far as its mode allows: it
+fast-forwards a linked checkout to its upstream (left alone, with a warning, when it has
+uncommitted changes or has diverged), merges `main` -- or `--ref R` -- into a worktree's or own
+clone's engine branch (`--rebase` rebases instead; a conflict is aborted and changes nothing),
+and moves a branchless engine to its branch's latest. `toy update [dir... | --all]` runs that
+over every listed project, then syncs each one's scripts and runs the doctor.
+
 Everything a project builds goes into its own `build/`, compiled shaders included
 (`build/shaders/`), so building one never writes into the engine checkout or its `build/`.
 
@@ -484,6 +491,10 @@ cmake --build build --target toyengine_hub && ./build/toyengine_hub
 tools/toyhub app        # macOS: ~/Applications/toyengine Hub.app (a launcher for that build)
 tools/toyhub install    # ~/.local/bin/toyhub for the CLI
 tools/toyhub list       # listed projects (~/.toyengine/projects.yaml)
+tools/toy update --all  # every listed project: engine forward, scripts synced, checked
+tools/toy copy planetlandia moonlandia --commit
+                        # a new project from a copy: renamed throughout, its own git repo
+                        # (no history, no remote) and its own engine branch off the source's
 ```
 
 ## Testing and headless runs

@@ -16,7 +16,7 @@ std::string text_at(const Node& item, const std::string& key) {
 }
 
 bool holds_text(FieldKind k) {
-    return k == FieldKind::String || k == FieldKind::AssetRef || k == FieldKind::ChildRef ||
+    return k == FieldKind::String || k == FieldKind::AssetRef || k == FieldKind::ChildRef || k == FieldKind::BoneRef ||
            k == FieldKind::Enum;
 }
 

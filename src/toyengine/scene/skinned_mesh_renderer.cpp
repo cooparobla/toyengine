@@ -244,6 +244,10 @@ bool SkinnedMeshRenderer::ensure_mesh_(toy::render::passes::SkinningPass* gpu) {
 void SkinnedMeshRenderer::update_palette_() {
     auto* tc = owner ? owner->get_transform() : nullptr;
     const glm::mat4 owner_world = tc ? tc->get_world_matrix() : glm::mat4(1.0f);
+    if (rig_ && source_.is_loaded() && !bone_indices_.empty()) {
+        const int64_t current = rig_->asset.is_loaded() ? static_cast<int64_t>(rig_->asset.revision()) : -1;
+        if (current != rig_revision_) resolve_bones_(*source_);
+    }
     bone_worlds_.assign(bone_indices_.size(), glm::mat4(1.0f));
     bone_valid_.assign(bone_indices_.size(), 0);
     if (rig_) {
@@ -324,6 +328,7 @@ void SkinnedMeshRenderer::resolve_bones_(const SkinnedMeshSource& src) {
     const std::vector<std::string>& names = !bone_paths_.empty() ? bone_paths_ : src.groups;
     bone_indices_.assign(names.size(), -1);
     inverse_bind_.assign(names.size(), glm::mat4(1.0f));
+    rig_revision_ = (rig_ && rig_->asset.is_loaded()) ? static_cast<int64_t>(rig_->asset.revision()) : -1;
     for (size_t i = 0; i < names.size(); ++i) {
         const int bi = rig_ ? rig_->find_bone(names[i]) : -1;
         bone_indices_[i] = bi;

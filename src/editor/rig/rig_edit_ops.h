@@ -111,6 +111,45 @@ enum class SymmetrizeDirection { PositiveToNegative, NegativeToPositive };
 int symmetrize(RigModel& m, rig_sel::RigSelection& sel, SymmetrizeDirection dir = SymmetrizeDirection::PositiveToNegative,
                int axis = 0, std::vector<std::string>* skipped = nullptr);
 
+/** @brief One bone's name change, for the caller to repoint whatever addresses the bone. */
+struct BoneRename {
+    std::string from;
+    std::string to;
+};
+
+/**
+ * @brief Auto-Name Left/Right: gives every selected bone that has no side in its name the side
+ *        it stands on -- `_l` on the negative side of `axis`, `_r` on the positive, the way the
+ *        project's rigs are named.
+ *
+ * A bone on the centre plane, or whose sided name is already taken, keeps its name.
+ * @param renames Filled, in the order applied, with each change (may be null).
+ * @return How many bones were renamed.
+ */
+int auto_name_sides(RigModel& m, const rig_sel::RigSelection& sel, int axis = 0, std::vector<BoneRename>* renames = nullptr);
+
+/**
+ * @brief Flip Names: swaps the side in every selected bone's name. A selected pair trades
+ *        names; a lone bone takes the opposite name when it is free.
+ *
+ * @param renames Filled, in the order applied, with each change (may be null). A swap is three
+ *                steps through a temporary name, so applying them in order never collides.
+ * @return How many bones ended up with a different name.
+ */
+int flip_names(RigModel& m, const rig_sel::RigSelection& sel, std::vector<BoneRename>* renames = nullptr);
+
+/**
+ * @brief Mirrored extrude: a connected child from each bone in `from`, and the mirror image of
+ *        that child on the other side of `axis`.
+ *
+ * A sided bone gets a child on its own side, and its partner (when the rig has one) gets the
+ * mirrored child. A centre bone gets a `_l` / `_r` pair that fork from its tail. The children
+ * are named as a pair, so Symmetrize and X-Axis Mirror keep treating them as one.
+ *
+ * @return The created bones' names.
+ */
+std::vector<std::string> extrude_mirrored(RigModel& m, const std::vector<int>& from, int axis = 0);
+
 /** @brief Who mirrors whom for the transform about to run, captured BEFORE anything moves --
  *         mesh_mirror.h's MirrorMap, for bones. */
 struct RigMirrorMap {

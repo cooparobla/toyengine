@@ -7,23 +7,62 @@
 #   toyhub add <dir> [same options]    list a folder as a project; one without a .toy is set up
 #                                      as a new project in place first (nothing is overwritten)
 #   toyhub list [--porcelain]          listed projects (porcelain: name<TAB>path<TAB>engine)
-#   toyhub forget <dir>                stop listing a project (its files stay)
+#   toyhub copy <project> <new dir> [--branch B] [--commit]
+#                                      a new project from a copy of an existing one: renamed
+#                                      throughout (contents and paths, the token in its old /
+#                                      OLD / Old spellings), its own fresh git repository with
+#                                      no remote or history, and -- when the source builds an
+#                                      engine of its own -- a new engine branch (the new name,
+#                                      or B) started at the source engine's tip. A linked
+#                                      source stays linked. A bare <new dir> lands beside the
+#                                      source. --commit makes the copy's first commit.
+#   toyhub forget <dir | name>         stop listing a project (its files stay); works for a
+#                                      folder that is already gone, by its path or its name
 #   toyhub delete <dir> [--yes]        move a project's folder to the Trash and stop listing it
-#   toyhub build|run|editor|package <dir> [args...]   run that project's script
+#   toyhub build|run|editor|package|setup|clean <dir> [args...]   run that project's script
 #                                      (package <dir> [dev|ship|assets] [out]: Build for this platform)
 #   toyhub open <dir>                  build if needed, then launch the editor detached
 #   toyhub rebuild <dir>               clean rebuild: remove build output, then build.sh
-#   toyhub upgrade <dir> [--ref R]     move the project's own engine to another ref
+#   toyhub upgrade <dir> [--ref R] [--rebase] [--force]
+#                                      bring the project's engine forward, as its mode allows:
+#                                      linked   fast-forward the shared checkout to its upstream
+#                                               (every project linked to it builds the result);
+#                                               uncommitted work, a detached HEAD or no upstream
+#                                               leave it as it is, with a warning
+#                                      worktree merge --ref (default main) into the project's
+#                                               engine branch, or rebase onto it with --rebase;
+#                                               a conflict is aborted and nothing changes
+#                                      own      the same when the .toy names an engine.branch;
+#                                               without one, check out --ref (default: the branch
+#                                               engine.ref names, else main) at the remote's tip
+#                                      pinned   re-pin engine.ref (same default) for ./setup.sh
+#                                      --force lets a branchless clone leave commits no branch
+#                                      holds. Re-pinning an own clone to any ref is `toyhub own
+#                                      <dir> --ref R`.
 #   toyhub link <dir> [ENGINE_DIR] [--force]
 #                                      share a toyengine checkout (default: this one)
-#   toyhub worktree <dir> [--branch B] [--ref R] [--path P] [--force]
+#   toyhub worktree <dir> [--branch B] [--base R] [--path P] [--from C] [--force]
 #                                      give the project its OWN engine: a git worktree of this
-#                                      checkout in <project>/engine, on its own branch
-#   toyhub own <dir> [--ref R] [--branch B] [--path P] [--from-remote] [--force]
+#                                      checkout in <project>/engine, on its own branch, starting
+#                                      at --base (default: where HEAD is). --base takes any
+#                                      branch, tag or commit -- ANOTHER PROJECT's engine branch
+#                                      as readily as main, which is how a project builds on
+#                                      engine work that is not merged yet. A base only on the
+#                                      remote is fetched and taken as origin/<base>.
+#   toyhub own <dir> [--ref R] [--branch B] [--path P] [--from C] [--from-remote] [--force]
 #                                      give the project its OWN engine: a full clone pulled into
-#                                      <project>/engine, independent of this checkout
-#   toyhub install                     symlink toyhub into ~/.local/bin
+#                                      <project>/engine, independent of this checkout (cloned
+#                                      from it, or from checkout C, with origin = engine.source)
+#   toyhub install                     symlink toyhub and toy into ~/.local/bin
 #   toyhub app [DEST]                  macOS: write "toyengine Hub.app" (default ~/Applications)
+#   toyhub help [COMMAND]              this text, or one command's part of it (also
+#                                      `toyhub COMMAND --help`)
+#
+# `toy` (python/, `uv run --project <engine>/python toy`) is a command line over this script
+# that adds what is not here: `toy sync` brings an existing project's scripts up to date with
+# templates/project/ (new and add deliberately never overwrite a file), `toy doctor` checks a
+# project over, `toy worktrees` lists every engine worktree with the project it belongs to, and
+# `toy update` runs `upgrade` + sync + doctor over one project or every listed one.
 #
 # ENGINE OPTIONS, accepted by new and add, pick one of the three ways a project gets its engine
 # (the same three the hub offers). Each has a command of its own that switches a project that
@@ -34,7 +73,9 @@
 #                         branch named after the project unless BRANCH says otherwise
 #   --own                 its own clone, pulled into <project>/engine
 #   --branch B            worktree / own: the engine branch this project's engine work goes on
-#   --ref R               the commit, tag or branch the engine starts at
+#   --base R (--ref R)    the branch, tag or commit the engine starts at. Another project's
+#                         engine branch is a valid base: --worktree --base planetoy puts the new
+#                         project's engine branch on top of planetoy's engine work.
 #   --path P              worktree / own: where in the project the engine goes (default engine)
 #
 # The engine this script belongs to is the checkout it lives in (tools/..). Projects record
@@ -111,6 +152,23 @@ branch_name() { echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's|[^a-z0-9._/-]
 
 # The leading comment block of this file, up to the first line of code, is the help text.
 usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^#[[:space:]]?/, ""); print }' "$ENGINE_DIR/tools/toyhub"; }
+
+# usage_for <command> -- one command's entry in the help text: its `toyhub <command>` line (a
+# line may list several, `build|run|...`) and the indented lines that continue it. The whole text
+# when the command has no entry.
+usage_for() {
+    local out
+    out="$(usage | awk -v want="$1" '
+        /^  toyhub / {
+            on = 0
+            n = split($2, names, "|")
+            for (i = 1; i <= n; i++) if (names[i] == want) on = 1
+            if (on) { print; next }
+        }
+        on && /^       / { print; next }
+        { on = 0 }')"
+    if [[ -n "$out" ]]; then echo "$out"; else usage; fi
+}
 
 # --- .toy access (same flat-YAML reader as a project's .toyenv.sh) ---------------------------
 
@@ -467,7 +525,7 @@ parse_project_opts() {
                         if [[ -n "${2:-}" && "$2" != --* ]]; then branch="$2"; shift 2; else shift; fi ;;
             --own|--copy|--vendor) mode=own; shift ;;
             --branch)   branch="${2:-}"; [[ -n "$branch" ]] || die "--branch needs a name"; shift 2 ;;
-            --ref)      ref="${2:-}"; [[ -n "$ref" ]] || die "--ref needs a commit, tag or branch"; shift 2 ;;
+            --ref|--base) ref="${2:-}"; [[ -n "$ref" ]] || die "$1 needs a commit, tag or branch"; shift 2 ;;
             --path)     sub="$(engine_subpath "${2:-}")"; shift 2 ;;
             --no-setup) setup=0; shift ;;
             --name) die "a project's name is its folder's name: pick the folder instead of --name" ;;
@@ -487,11 +545,7 @@ scaffold() {
     local dir="$1" ref="$2" link="$3" mode="${4:-}" branch="${5:-}"
     local name; name="$(basename "$dir")"
     # CMake target / C identifier: lower-case, [a-z0-9_], not starting with a digit.
-    local target
-    target="$(echo "$name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_]+/_/g; s/^_+|_+$//g')"
-    [[ -n "$target" ]] || target="game"
-    if [[ "$target" =~ ^[0-9] ]]; then target="game_$target"; fi
-    if [[ "$target" == "toyengine" || "$target" == toyengine_* ]]; then target="game_$target"; fi
+    local target; target="$(target_name "$name")"
 
     if [[ -n "$link" && "$link" == /* ]]; then
         [[ -n "$ref" ]] || ref="$(git -C "$link" rev-parse HEAD 2>/dev/null || echo main)"
@@ -584,6 +638,172 @@ cmd_add() {
     echo "[toyhub] added $(basename "$dir") ($dir) -- next: ./build.sh && ./editor.sh"
 }
 
+# target_name <folder name> -- the CMake target / C identifier a project folder's name gives:
+# lower-case, [a-z0-9_], never starting with a digit or colliding with the engine's own targets.
+# toyproject.template.target_name is the same derivation.
+target_name() {
+    local target
+    target="$(echo "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_]+/_/g; s/^_+|_+$//g')"
+    [[ -n "$target" ]] || target="game"
+    if [[ "$target" =~ ^[0-9] ]]; then target="game_$target"; fi
+    if [[ "$target" == "toyengine" || "$target" == toyengine_* ]]; then target="game_$target"; fi
+    echo "$target"
+}
+
+# The rewrite every copied text file goes through: the source's absolute path becomes the copy's,
+# then each old spelling of the name becomes the new one, as a whole token -- not inside a longer
+# word, but at an `_` or `/` boundary, so planetlandia_bake and PLANETLANDIA_FREEZE_WORLDS follow
+# while planetlandiax does not. Pairs come tab-separated, one per line, in TOY_RENAMES.
+TOY_RENAME_PERL='
+    my @pairs = map { [split /\t/, $_, 2] } grep { length } split /\n/, $ENV{TOY_RENAMES};
+    @pairs = sort { length($b->[0]) <=> length($a->[0]) } @pairs;
+    my ($from, $to) = ($ENV{TOY_COPY_FROM}, $ENV{TOY_COPY_TO});
+    while (<>) {
+        s/\Q$from\E(?![A-Za-z0-9_.-])/$to/g if length $from;
+        for my $p (@pairs) { my ($o, $n) = @$p; s/(?<![A-Za-z0-9])\Q$o\E(?![A-Za-z0-9])/$n/g; }
+        print;
+    }'
+
+# copy_file_list <src> <engine path> -- the files a copy takes, NUL-separated and relative: in a
+# git repository, every file git would commit (tracked, plus untracked ones not ignored), so the
+# project's own .gitignore decides; otherwise everything but the known build and engine trees.
+# Never .git, .libs/ or the project's own engine, however the project's history treats them.
+copy_file_list() {
+    local src="$1" eng="${2%/}" rel
+    if [[ -e "$src/.git" ]] && git -C "$src" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git -C "$src" ls-files -z --cached --others --exclude-standard
+    else
+        (cd "$src" && find . \( -name .git -o -name .libs -o -name build -o -name 'build-*' -o -name output \
+            -o -name dist -o -name .toyeditor -o -name .docs \) -prune -o \( -type f -o -type l \) -print0)
+    fi | while IFS= read -r -d '' rel; do
+        rel="${rel#./}"
+        case "$rel" in .git|.git/*|.libs|.libs/*|*.toybak) continue ;; esac
+        if [[ -n "$eng" ]]; then case "$rel" in "$eng"|"$eng"/*) continue ;; esac; fi
+        [[ -e "$src/$rel" || -L "$src/$rel" ]] || continue    # tracked, but deleted in the tree
+        [[ -d "$src/$rel" && ! -L "$src/$rel" ]] && continue  # a gitlink (submodule) entry
+        printf '%s\0' "$rel"
+    done
+}
+
+# Copies a project into a new one with its own name, its own history and -- when the source
+# builds an engine of its own -- its own engine branch, starting where the source's is now:
+#
+#   worktree  a new worktree of the same checkout, on a new branch (the new name) at the tip of
+#             the branch the source's engine is on. Uncommitted engine work does not come along.
+#   own       a new clone, taken from the source's clone, on a new branch at its HEAD
+#   linked    links the same shared checkout (there is no branch to make)
+#
+# The name is rewritten everywhere it appears as a token, in file contents and in paths, in the
+# spellings old, OLD and Old (and the target's, when it differs from the folder name), and the
+# source's absolute path becomes the copy's. The copy gets a fresh `git init` with no remote and
+# none of the source's history; --commit makes its first commit.
+cmd_copy() {
+    local src="" dest="" branch="" commit=0
+    while (( $# )); do
+        case "$1" in
+            --branch|-b) branch="${2:-}"; [[ -n "$branch" ]] || die "--branch needs a name"; shift 2 ;;
+            --commit)    commit=1; shift ;;
+            -*)          die "copy: unknown option $1" ;;
+            *)           if [[ -z "$src" ]]; then src="$1"; elif [[ -z "$dest" ]]; then dest="$1"; else die "copy: one source and one destination"; fi; shift ;;
+        esac
+    done
+    [[ -n "$src" && -n "$dest" ]] || die "usage: toyhub copy <project> <new dir> [--branch B] [--commit]"
+    src="$(project_dir "$src")"
+    # A bare name lands beside the source: `toyhub copy planetlandia moonlandia`.
+    if [[ "$dest" != */* ]]; then dest="$(dirname "$src")/$dest"; fi
+    if [[ -e "$dest" && -n "$(ls -A "$dest" 2>/dev/null)" ]]; then die "$dest exists and is not empty"; fi
+    [[ -d "$(dirname "$dest")" ]] || die "$(dirname "$dest") does not exist"
+    dest="$(abspath "$(dirname "$dest")")/$(basename "$dest")"
+    [[ "$dest" != "$src"/* ]] || die "the copy cannot go inside the project it copies"
+
+    local f; f="$(toy_file "$src")"
+    local old_name new_name old_target new_target
+    old_name="$(basename "$src")"; new_name="$(basename "$dest")"
+    old_target="$(toy_get "$f" target)"; [[ -n "$old_target" ]] || old_target="$(target_name "$old_name")"
+    new_target="$(target_name "$new_name")"
+    [[ "$new_target" != "$old_target" ]] || die "'$new_name' gives the same target ($new_target) as $old_name; pick another name"
+
+    # The engine, checked before a single file is copied.
+    local mode link eng="" owner="" base=""
+    mode="$(engine_mode "$src")"; link="$(toy_get "$f" engine.link)"; link="${link%/}"
+    [[ -n "$branch" ]] || branch="$(branch_name "$new_name")"
+    case "$mode" in
+        worktree|own)
+            [[ -n "$link" && "$link" != /* ]] || die "$old_name says $mode but engine.link ($link) is not inside it"
+            eng="$src/$link"
+            is_toyengine_checkout "$eng" || die "$old_name has no engine in $link to branch from; run its ./setup.sh first"
+            base="$(git -C "$eng" symbolic-ref --short -q HEAD || git -C "$eng" rev-parse HEAD)"
+            if [[ "$mode" == worktree ]]; then
+                owner="$(worktree_owner "$eng")"
+                [[ -n "$owner" ]] || die "$link in $old_name is not a git worktree; 'toyhub doctor' it first"
+                ! git -C "$owner" show-ref --verify --quiet "refs/heads/$branch" \
+                    || die "engine branch '$branch' already exists in $owner; pass --branch <other name>"
+            fi
+            if [[ -n "$(git -C "$eng" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+                warn "$old_name's engine has uncommitted changes; the copy starts at $base without them"
+            fi ;;
+    esac
+
+    echo "[toyhub] copying $old_name into $dest"
+    mkdir -p "$dest"
+    copy_file_list "$src" "$link" | (cd "$src" && tar --null -T - -cf -) | (cd "$dest" && tar -xpf -)
+
+    # Paths first, deepest first so a directory is renamed after what is inside it.
+    local renames; renames="$(printf '%s\t%s\n' "$old_name" "$new_name" "$old_target" "$new_target" \
+        "$(echo "$old_target" | tr '[:lower:]' '[:upper:]')" "$(echo "$new_target" | tr '[:lower:]' '[:upper:]')" \
+        "$(echo "${old_name:0:1}" | tr '[:lower:]' '[:upper:]')${old_name:1}" "$(echo "${new_name:0:1}" | tr '[:lower:]' '[:upper:]')${new_name:1}" \
+        | awk -F'\t' '$1 != $2 && !seen[$1]++')"
+    local p base_new
+    while IFS= read -r -d '' p; do
+        base_new="$(printf '%s' "$(basename "$p")" | TOY_RENAMES="$renames" TOY_COPY_FROM="" perl -e "$TOY_RENAME_PERL")"
+        if [[ "$base_new" != "$(basename "$p")" ]]; then mv "$p" "$(dirname "$p")/$base_new"; fi
+    done < <(find "$dest" -mindepth 1 -depth -print0)
+    # Symlink targets get the same rewrite: one into the source points into the copy, through the
+    # renamed paths.
+    local target_now target_new
+    while IFS= read -r -d '' p; do
+        target_now="$(readlink "$p")"
+        target_new="$(printf '%s' "$target_now" | TOY_RENAMES="$renames" TOY_COPY_FROM="$src" TOY_COPY_TO="$dest" perl -e "$TOY_RENAME_PERL")"
+        if [[ "$target_new" != "$target_now" ]]; then ln -sfn "$target_new" "$p"; fi
+    done < <(find "$dest" -type l -print0)
+    # Then contents: every text file mentioning the name or the source's path. Binary files and
+    # symlinks are left alone (grep -I and -r skip them).
+    local n=0 o
+    local -a pats=(-e "$src")
+    while IFS=$'\t' read -r o _; do [[ -z "$o" ]] || pats+=(-e "$o"); done <<< "$renames"
+    while IFS= read -r -d '' p; do
+        TOY_RENAMES="$renames" TOY_COPY_FROM="$src" TOY_COPY_TO="$dest" perl -i -e "$TOY_RENAME_PERL" "$p"
+        n=$((n + 1))
+    done < <(grep -rlIZ -F "${pats[@]}" "$dest" 2>/dev/null || true)
+    echo "[toyhub] renamed $old_name -> $new_name in $n file(s)"
+
+    # A history of its own, connected to nothing.
+    if command -v git >/dev/null 2>&1; then
+        if git -C "$dest" init -q -b main 2>/dev/null || git -C "$dest" init -q 2>/dev/null; then
+            echo "[toyhub] started an empty git repository in $dest (no remote, none of $old_name's history)"
+        else
+            warn "git init failed in $dest; run it there yourself"
+        fi
+    fi
+
+    register "$dest"
+    case "$mode" in
+        worktree) cmd_worktree "$dest" --branch "$branch" --ref "$base" --from "$owner" ;;
+        own)      cmd_own "$dest" --from "$eng" --ref "$(git -C "$eng" rev-parse HEAD)" --branch "$branch" ;;
+        *)        "$dest/setup.sh" ;;
+    esac
+
+    if (( commit )) && [[ -e "$dest/.git" ]]; then
+        git -C "$dest" add -A && git -C "$dest" commit -q -m "Start $new_name from a copy of $old_name" \
+            && echo "[toyhub] committed the copy as $new_name's first commit"
+    fi
+    local left; left="$(grep -rliI -F "$old_name" "$dest" --exclude-dir=.git --exclude-dir=.libs --exclude-dir="${link:-engine}" 2>/dev/null | wc -l | tr -d ' ')"
+    if (( left )); then
+        echo "[toyhub] $left file(s) still mention '$old_name' in another spelling (grep -rli $old_name $dest)"
+    fi
+    echo "[toyhub] next: cd \"$dest\" && ./build.sh && ./editor.sh"
+}
+
 # Moves <path> to the user's Trash (macOS ~/.Trash, freedesktop ~/.local/share/Trash), so a
 # deleted project can be put back. Falls back to rm -rf only where there is no Trash.
 move_to_trash() {
@@ -629,6 +849,27 @@ cmd_delete() {
     forget "$dir"
 }
 
+# Stops listing a project. The folder may already be gone -- that is the usual reason to forget
+# one -- so it is matched against the list by its path (resolved the way delete resolves it) or
+# by a listed project's name, never by resolving the folder itself.
+cmd_forget() {
+    local d="${1:-.}" want p
+    local -a hits=()
+    if [[ -d "$d" ]]; then want="$(abspath "$d")"
+    elif [[ -d "$(dirname "$d")" ]]; then want="$(abspath "$(dirname "$d")")/$(basename "$d")"
+    else want="$d"; fi
+    while IFS= read -r p; do
+        if [[ "$p" == "$want" ]] || [[ "$d" != */* && "$(basename "$p")" == "$d" ]]; then hits+=("$p"); fi
+    done < <(all_projects)
+    (( ${#hits[@]} )) || die "$d is not in the project list ($REGISTRY)"
+    if (( ${#hits[@]} > 1 )); then
+        printf '  %s\n' "${hits[@]}" >&2
+        die "'$d' names ${#hits[@]} listed projects (above); forget one by its path"
+    fi
+    forget "${hits[0]}"
+    echo "[toyhub] forgot ${hits[0]}"
+}
+
 cmd_list() {
     local porcelain=0
     if [[ "${1:-}" == "--porcelain" ]]; then porcelain=1; fi
@@ -667,37 +908,170 @@ cmd_rebuild() {   # for a broken build (stale CMake cache, moved engine): start 
     "$dir/build.sh"
 }
 
-# Moves a project's own engine to another ref. A linked project has nothing to move (the checkout
-# it shares is moved with git, where every other linked project sees it too), and a worktree is a
-# branch, which is moved by committing on it.
+# Brings a project's engine forward, as far as its mode lets it move on its own (see the header):
+# a linked checkout is fast-forwarded, an engine branch (worktree, or an own clone with an
+# engine.branch) takes the base in by merge or rebase, and a branchless engine is re-pinned.
+# The .toy's engine: block is rewritten to what the engine is then actually on, so a fresh clone
+# of the project lands where this one is.
 cmd_upgrade() {
-    local dir="" ref=""
+    local dir="" ref="" rebase=0 force=0
     while (( $# )); do
-        case "$1" in --ref) ref="${2:-}"; [[ -n "$ref" ]] || die "--ref needs a commit, tag or branch"; shift 2 ;; *) dir="$1"; shift ;; esac
+        case "$1" in
+            --ref|--base) ref="${2:-}"; [[ -n "$ref" ]] || die "$1 needs a commit, tag or branch"; shift 2 ;;
+            --rebase)     rebase=1; shift ;;
+            --force|-f)   force=1; shift ;;
+            -*)           die "upgrade: unknown option $1" ;;
+            *)            dir="$1"; shift ;;
+        esac
     done
     dir="$(project_dir "${dir:-.}")"
-    local f mode; f="$(toy_file "$dir")"; mode="$(engine_mode "$dir")"
-    case "$mode" in
-        linked)   die "$(basename "$dir") shares the checkout $(toy_get "$f" engine.link); move that with git, or give the project an engine of its own ('toyhub worktree $dir' / 'toyhub own $dir')" ;;
-        worktree) die "$(basename "$dir") builds its own engine worktree in $(toy_get "$f" engine.link), on branch $(toy_get "$f" engine.branch); move it with git there" ;;
-    esac
-    [[ -n "$ref" ]] || ref="$(git -C "$ENGINE_DIR" rev-parse HEAD)"
+    local f mode name; f="$(toy_file "$dir")"; mode="$(engine_mode "$dir")"; name="$(basename "$dir")"
     local link; link="$(toy_get "$f" engine.link)"; link="${link%/}"
+    local branch; branch="$(toy_get "$f" engine.branch)"
+
+    if [[ "$mode" == linked ]]; then
+        [[ -z "$ref" ]] || die "$name shares the checkout $link, which is not re-pinned per project; give the project an engine of its own ('toyhub worktree $dir' / 'toyhub own $dir') to pin it"
+        upgrade_linked "$link"
+        return
+    fi
     if [[ "$mode" == pinned ]]; then
         # No engine of its own: ./setup.sh fetches engine.ref into .libs/toyengine.
+        [[ -n "$ref" ]] || ref="$(upgrade_default_ref "$(toy_get "$f" engine.ref)")"
         toy_set_engine "$f" "$(toy_get "$f" engine.source)" "$ref" "" "" ""
         echo "[toyhub] $(basename "$f"): engine.ref = $ref"
         "$dir/setup.sh"
         return
     fi
-    [[ -n "$link" && -d "$dir/$link" ]] || die "$(basename "$dir") has no engine in $link yet; run ./setup.sh first"
-    engine_check_clean "$dir/$link" "$link" 0
-    git -C "$dir/$link" fetch --quiet --tags origin || warn "fetch failed (offline?); using what is cloned"
-    engine_checkout "$dir/$link" "$ref"
-    local at; at="$(git -C "$dir/$link" symbolic-ref --short -q HEAD || git -C "$dir/$link" rev-parse HEAD)"
-    toy_set_engine "$f" "$(toy_get "$f" engine.source)" "$at" "$link" own "$(toy_get "$f" engine.branch)"
-    echo "[toyhub] $(basename "$f"): engine.ref = $at"
+
+    [[ -n "$link" && -d "$dir/$link" ]] || die "$name has no engine in $link yet; run ./setup.sh first"
+    local eng="$dir/$link"
+    # Tracked changes only: a merge, rebase or checkout leaves untracked files be, and refuses by
+    # itself to overwrite one.
+    local dirty; dirty="$(git -C "$eng" status --porcelain --untracked-files=no --ignore-submodules=dirty 2>/dev/null || true)"
+    if [[ -n "$dirty" ]]; then
+        echo "$dirty" | head -n 20 >&2
+        die "$link has uncommitted engine changes (above); commit or stash them there first"
+    fi
+    git -C "$eng" fetch --quiet --tags origin || warn "fetch failed (offline?); using what is already there"
+    local before; before="$(git -C "$eng" rev-parse HEAD)"
+
+    if [[ "$mode" == worktree || -n "$branch" ]]; then
+        [[ -n "$branch" ]] || branch="$(git -C "$eng" symbolic-ref --short -q HEAD || true)"
+        engine_integrate "$eng" "$link" "$branch" "${ref:-main}" "$rebase"
+    else
+        [[ -n "$ref" ]] || ref="$(upgrade_default_ref "$(toy_get "$f" engine.ref)")"
+        engine_check_orphans "$eng" "$link" "$force"
+        engine_checkout "$eng" "$ref"
+    fi
+
+    local at; at="$(git -C "$eng" symbolic-ref --short -q HEAD || git -C "$eng" rev-parse HEAD)"
+    toy_set_engine "$f" "$(toy_get "$f" engine.source)" "$at" "$link" "$mode" "$branch"
+    if [[ "$(git -C "$eng" rev-parse HEAD)" == "$before" ]]; then
+        echo "[toyhub] $name: the engine in $link is already up to date ($at)"
+        return
+    fi
+    echo "[toyhub] $name: the engine in $link moved $(git -C "$eng" rev-parse --short "$before")..$(git -C "$eng" rev-parse --short HEAD) ($at)"
     "$dir/setup.sh"
+}
+
+# upgrade_default_ref <engine.ref> -- what a branchless engine follows when no --ref is given:
+# the branch engine.ref already names, or main when it names a commit (a pin is not a direction).
+upgrade_default_ref() {
+    local ref="$1"
+    if [[ -z "$ref" || "$ref" =~ ^[0-9a-f]{7,40}$ ]]; then echo main; else echo "$ref"; fi
+}
+
+# upgrade_linked <checkout> -- fast-forward a shared checkout to its upstream. It is someone's
+# working tree, built by every project linked to it, so anything short of a clean fast-forward
+# leaves it alone with a warning rather than failing the project that asked.
+upgrade_linked() {
+    local eng="$1" on up
+    if [[ ! -e "$eng/.git" ]]; then warn "$eng is not a git checkout; nothing to update"; return 0; fi
+    if [[ -n "$(git -C "$eng" status --porcelain --untracked-files=no --ignore-submodules=dirty 2>/dev/null)" ]]; then
+        warn "$eng has uncommitted changes; left as it is (every linked project builds it)"; return 0
+    fi
+    on="$(git -C "$eng" symbolic-ref --short -q HEAD || true)"
+    if [[ -z "$on" ]]; then warn "$eng is on a detached HEAD; left as it is"; return 0; fi
+    up="$(git -C "$eng" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+    if [[ -z "$up" ]]; then warn "$eng's branch $on tracks no upstream; left as it is"; return 0; fi
+    git -C "$eng" fetch --quiet --tags || { warn "fetch failed (offline?); $eng left as it is"; return 0; }
+    local before; before="$(git -C "$eng" rev-parse HEAD)"
+    if ! git -C "$eng" merge --ff-only --quiet '@{u}' >/dev/null 2>&1; then
+        warn "$on in $eng has diverged from $up; left as it is (merge or rebase it there)"; return 0
+    fi
+    if [[ "$(git -C "$eng" rev-parse HEAD)" == "$before" ]]; then
+        echo "[toyhub] $eng ($on) is already up to date with $up"
+    else
+        echo "[toyhub] fast-forwarded $eng ($on) to $up -- every project linked to it builds this now"
+    fi
+}
+
+# freshest_ref <checkout> <ref> -- base_ref, preferring whichever of a local branch and the
+# remote's branch of the same name is ahead. A worktree's local `main` is the owning checkout's
+# (which may hold engine work not pushed yet), and an own clone's is whatever it was cloned at;
+# either can trail origin. Diverged, the local one wins: it is the one holding unpushed work.
+freshest_ref() {
+    local p="$1" ref="$2"
+    if git -C "$p" show-ref --verify --quiet "refs/heads/$ref" \
+        && git -C "$p" show-ref --verify --quiet "refs/remotes/origin/$ref"; then
+        if git -C "$p" merge-base --is-ancestor "refs/heads/$ref" "refs/remotes/origin/$ref"; then
+            echo "origin/$ref"
+        else
+            echo "$ref"
+        fi
+        return 0
+    fi
+    base_ref "$p" "$ref"
+}
+
+# engine_integrate <checkout> <label> <branch> <base> <rebase> -- bring an engine branch up to
+# <base>: first the branch's own pushed work (another machine may have moved it), then <base> by
+# merge, or by rebase when <rebase>. A conflict is aborted, leaving the branch where it was.
+engine_integrate() {
+    local p="$1" what="$2" branch="$3" base="$4" rebase="$5" on at
+    on="$(git -C "$p" symbolic-ref --short -q HEAD || true)"
+    [[ -n "$branch" ]] || die "$what is on a detached HEAD and the .toy names no engine.branch; check out the engine branch there first"
+    [[ "$on" == "$branch" ]] || die "$what is on ${on:-a detached HEAD}, not the project's engine branch $branch; check that out there first"
+    if git -C "$p" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+        git -C "$p" merge --ff-only --quiet "origin/$branch" >/dev/null 2>&1 \
+            || git -C "$p" merge-base --is-ancestor "origin/$branch" HEAD \
+            || warn "$branch has diverged from origin/$branch; taking in $base on top of the local one"
+    fi
+    at="$(freshest_ref "$p" "$base")" \
+        || die "'$base' is not a branch, tag or commit in $what (fetched? pushed?)"
+    if git -C "$p" merge-base --is-ancestor "$at" HEAD; then
+        echo "[toyhub] $branch already contains $at"
+        return 0
+    fi
+    if (( rebase )); then
+        echo "[toyhub] rebasing $branch onto $at in $what"
+        if ! git -C "$p" rebase --quiet "$at" >/dev/null; then
+            git -C "$p" rebase --abort >/dev/null 2>&1 || true
+            die "rebasing $branch onto $at conflicts; nothing changed -- resolve it by hand: git -C '$p' rebase $at"
+        fi
+        if git -C "$p" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            warn "$branch was pushed before the rebase: push it again with --force-with-lease"
+        fi
+    else
+        echo "[toyhub] merging $at into $branch in $what"
+        if ! git -C "$p" merge --no-edit --quiet "$at" >/dev/null; then
+            git -C "$p" merge --abort >/dev/null 2>&1 || true
+            die "merging $at into $branch conflicts; nothing changed -- resolve it by hand: git -C '$p' merge $at"
+        fi
+    fi
+}
+
+# engine_check_orphans <checkout> <label> <force> -- refuse to move a detached HEAD off commits
+# that no branch, tag or remote holds: once it moves, nothing names them.
+engine_check_orphans() {
+    local p="$1" what="$2" force="$3" lost
+    lost="$(git -C "$p" log --oneline --max-count=5 HEAD --not --branches --tags --remotes 2>/dev/null || true)"
+    [[ -n "$lost" ]] || return 0
+    if (( ! force )); then
+        echo "$lost" >&2
+        die "$what is on commits no branch holds (above); put a branch on them there, or re-run with --force to leave them"
+    fi
+    warn "leaving commits no branch holds in $what (--force)"
 }
 
 # engine_checkout <checkout> <ref> -- put a checkout on a branch, tag or commit. `git checkout` on
@@ -714,6 +1088,29 @@ engine_checkout() {
     else
         die "engine ref '$ref' is not a branch, tag or commit in $p (fetched? pushed?)"
     fi
+}
+
+# base_ref <checkout> <ref> -- the spelling `git worktree add -b` / `git branch` should start a
+# new branch AT. Three kinds of base read differently to git, and the second is the one that
+# catches people out: a bare name never resolves to a remote branch (git looks under
+# refs/remotes/<name>, not refs/remotes/origin/<name>), so basing an engine branch on another
+# project's engine branch that is only on the remote needs origin/<ref> spelled out. A ref this
+# checkout has never heard of is fetched once before giving up, which is what makes
+# `--base <someone else's branch>` work on a checkout that has not fetched in a while.
+base_ref() {
+    local p="$1" ref="$2"
+    _base_resolve "$p" "$ref" && return 0
+    git -C "$p" fetch --quiet --tags origin "$ref" >/dev/null 2>&1 \
+        || git -C "$p" fetch --quiet --tags origin >/dev/null 2>&1 || true
+    _base_resolve "$p" "$ref"
+}
+
+_base_resolve() {
+    local p="$1" ref="$2"
+    if git -C "$p" show-ref --verify --quiet "refs/heads/$ref"; then echo "$ref"
+    elif git -C "$p" show-ref --verify --quiet "refs/remotes/origin/$ref"; then echo "origin/$ref"
+    elif git -C "$p" rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then echo "$ref"
+    else return 1; fi
 }
 
 # Points the project at a toyengine checkout it shares with every other linked project on the box
@@ -753,7 +1150,7 @@ cmd_worktree() {
     while (( $# )); do
         case "$1" in
             --branch|-b) branch="${2:-}"; [[ -n "$branch" ]] || die "--branch needs a name"; shift 2 ;;
-            --ref)       ref="${2:-}"; [[ -n "$ref" ]] || die "--ref needs a commit, tag or branch"; shift 2 ;;
+            --ref|--base) ref="${2:-}"; [[ -n "$ref" ]] || die "$1 needs a commit, tag or branch"; shift 2 ;;
             --path)      sub="$(engine_subpath "${2:-}")"; shift 2 ;;
             --from)      eng="${2:-}"; [[ -n "$eng" ]] || die "--from needs a toyengine checkout"; shift 2 ;;
             --force|-f)  force=1; shift ;;
@@ -785,8 +1182,14 @@ cmd_worktree() {
             echo "[toyhub] adding $sub as a worktree of $eng on the existing branch $branch"
             git -C "$eng" worktree add "$dir/$sub" "$branch"
         else
-            echo "[toyhub] adding $sub as a worktree of $eng on a new branch $branch${ref:+, from $ref}"
-            git -C "$eng" worktree add -b "$branch" "$dir/$sub" ${ref:+"$ref"}
+            local at=""
+            if [[ -n "$ref" ]]; then
+                at="$(base_ref "$eng" "$ref")" \
+                    || die "'$ref' is not a branch, tag or commit in $eng -- another project's engine branch has to exist there (git -C $eng branch -a) or be pushed to origin"
+                [[ "$at" == "$ref" ]] || echo "[toyhub] '$ref' is the remote's branch: starting at $at"
+            fi
+            echo "[toyhub] adding $sub as a worktree of $eng on a new branch $branch${at:+, from $at}"
+            git -C "$eng" worktree add -b "$branch" "$dir/$sub" ${at:+"$at"}
         fi
     else
         echo "[toyhub] kept the engine worktree in $sub"
@@ -811,13 +1214,14 @@ cmd_worktree() {
 # origin set to engine.source, so fetching and pushing go to the public remote either way;
 # --from-remote clones straight from it instead. Idempotent: an engine already in place is kept.
 cmd_own() {
-    local dir="" ref="" branch="" sub="$TOY_ENGINE_SUBDIR" from_remote=0 force=0 purge=0
+    local dir="" ref="" branch="" sub="$TOY_ENGINE_SUBDIR" from_remote=0 force=0 purge=0 from="$ENGINE_DIR"
     while (( $# )); do
         case "$1" in
-            --ref)        ref="${2:-}"; [[ -n "$ref" ]] || die "--ref needs a commit, tag or branch"; shift 2 ;;
+            --ref|--base) ref="${2:-}"; [[ -n "$ref" ]] || die "$1 needs a commit, tag or branch"; shift 2 ;;
             --branch|-b)  branch="${2:-}"; [[ -n "$branch" ]] || die "--branch needs a name"; shift 2 ;;
             --path)       sub="$(engine_subpath "${2:-}")"; shift 2 ;;
             --from-remote) from_remote=1; shift ;;
+            --from)       from="${2:-}"; [[ -n "$from" ]] || die "--from needs a toyengine checkout"; shift 2 ;;
             --force|-f)   force=1; shift ;;
             --purge)      purge=1; shift ;;
             -*)           die "own: unknown option $1" ;;
@@ -837,9 +1241,9 @@ cmd_own() {
         echo "[toyhub] kept the engine clone in $sub"
     else
         mkdir -p "$(dirname "$dir/$sub")"
-        if (( ! from_remote )) && [[ -e "$ENGINE_DIR/.git" ]]; then
-            echo "[toyhub] cloning $sub from $ENGINE_DIR (its objects are shared, and its unpushed commits come along)"
-            git clone --quiet "$ENGINE_DIR" "$dir/$sub" || die "could not clone $ENGINE_DIR"
+        if (( ! from_remote )) && [[ -e "$from/.git" ]]; then
+            echo "[toyhub] cloning $sub from $from (its objects are shared, and its unpushed commits come along)"
+            git clone --quiet "$from" "$dir/$sub" || die "could not clone $from"
             git -C "$dir/$sub" remote set-url origin "$src"
             git -C "$dir/$sub" fetch --quiet --tags origin || warn "fetch from $src failed (offline?); the clone is complete either way"
         else
@@ -868,8 +1272,12 @@ cmd_own() {
 
 cmd_install() {
     mkdir -p "$HOME/.local/bin"
-    ln -sfn "$ENGINE_DIR/tools/toyhub" "$HOME/.local/bin/toyhub"
-    echo "[toyhub] linked ~/.local/bin/toyhub -> $ENGINE_DIR/tools/toyhub"
+    local name
+    for name in toyhub toy; do
+        [[ -f "$ENGINE_DIR/tools/$name" ]] || continue
+        ln -sfn "$ENGINE_DIR/tools/$name" "$HOME/.local/bin/$name"
+        echo "[toyhub] linked ~/.local/bin/$name -> $ENGINE_DIR/tools/$name"
+    done
     [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || warn "~/.local/bin is not on PATH"
 }
 
@@ -908,11 +1316,14 @@ LAUNCH
 }
 
 cmd="${1:-help}"; shift || true
+case "$cmd" in ls) cmd=list ;; vendor|unlink) cmd=own ;; cp) cmd=copy ;; esac
+if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then usage_for "$cmd"; exit 0; fi
 case "$cmd" in
     new)      cmd_new "$@" ;;
     list|ls)  cmd_list "$@" ;;
     add)      cmd_add "$@" ;;
-    forget)   d="$(abspath "${1:-.}")"; forget "$d"; echo "[toyhub] forgot $d" ;;
+    copy|cp)  cmd_copy "$@" ;;
+    forget)   cmd_forget "$@" ;;
     delete)   cmd_delete "$@" ;;
     build|run|editor|package|setup|clean) cmd_script "$cmd" "$@" ;;
     open)     cmd_open "$@" ;;
@@ -924,6 +1335,6 @@ case "$cmd" in
     install)  cmd_install ;;
     app)      cmd_app "$@" ;;
     engine)   echo "$ENGINE_DIR" ;;
-    help|-h|--help) usage ;;
+    help|-h|--help) if [[ -n "${1:-}" ]]; then usage_for "$1"; else usage; fi ;;
     *) die "unknown command '$cmd' (toyhub help)" ;;
 esac

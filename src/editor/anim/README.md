@@ -10,13 +10,11 @@ The animation Timeline's model: one clip file, and posing a live rig from it.
 The Timeline panel itself is `../app/ui/timeline.cpp`. Clip authoring from the asset side is
 the `create-animation` skill.
 
-**Scope boundary, as of the `toy::rig` split:** this module and the Timeline panel still only
-know about `toy::anim`'s `Animator` — a "rig" here means an object with an `Animator`
-component plus its SceneObject children (`TimelinePanel::rig_of_()` walks ancestors looking for
-exactly that component type). A `toy::rig::Rig` + `SkeletalAnimator` character (bones are not
-SceneObjects at all) is invisible to the Timeline: `rig_of_()` never finds it, so Pose mode,
-the dope sheet and clip authoring do not work on `mannequin`, `mannequin_ik`, `horse`,
-`tentacle`, `ik_watcher` or `ik_reacher` today. A parallel `editor/rig/` module (bone-index
-selection, a `BoneClipModel`, a rig-aware bone drawer/picker in
-`../app/ui/viewport_chrome.cpp`) is the planned fix and has not been started — see the
-`right-now-we-have-bubbly-glacier` plan's Editor section for the target design.
+**Two kinds of rig, two models.** `ClipModel` and the property Timeline address a rig made of
+SceneObjects under an `Animator` (`TimelinePanel::rig_of_()` finds exactly that). A character on
+a `toy::rig::Rig` + `SkeletalAnimator`, whose bones are not SceneObjects, is posed and keyed
+through [`bone_clip_model.h`](bone_clip_model.h) instead: Pose Mode
+(`EditorApp::pose_target_of_()` resolves the Rig at or above the selection) switches the Timeline
+to the bone dope sheet (`TimelinePanel::draw_bone_timeline_()`), whose clip menu makes a new
+clip, and `I` keys the selected bones -- making the character's first clip when it has none.
+Pose and key edits share one undo timeline (`EditorApp::pose_undo_()`).

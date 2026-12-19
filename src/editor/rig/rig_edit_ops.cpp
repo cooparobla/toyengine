@@ -269,6 +269,106 @@ int symmetrize(RigModel& m, rig_sel::RigSelection& sel, SymmetrizeDirection dir,
     return touched;
 }
 
+int auto_name_sides(RigModel& m, const rig_sel::RigSelection& sel, int axis, std::vector<BoneRename>* renames) {
+    int changed = 0;
+    for (int i : rig_sel::selected_bones(sel)) {
+        if (i < 0 || static_cast<std::size_t>(i) >= m.bones.size()) continue;
+        const RigModelBone& b = m.bones[static_cast<std::size_t>(i)];
+        if (mirrored_bone_name(b.name)) continue;
+        const float side = b.head[axis] + b.tail[axis];
+        if (std::abs(side) < 1e-4f) continue;
+        const std::string from = b.name;
+        const std::string to = from + (side < 0.0f ? "_l" : "_r");
+        if (!m.rename_bone(i, to)) continue;
+        if (renames) renames->push_back({from, to});
+        ++changed;
+    }
+    return changed;
+}
+
+int flip_names(RigModel& m, const rig_sel::RigSelection& sel, std::vector<BoneRename>* renames) {
+    const std::vector<int> chosen = rig_sel::selected_bones(sel);
+    auto is_chosen = [&](int i) { return std::find(chosen.begin(), chosen.end(), i) != chosen.end(); };
+    auto rename = [&](int i, const std::string& to) {
+        const std::string from = m.bones[static_cast<std::size_t>(i)].name;
+        if (!m.rename_bone(i, to)) return false;
+        if (renames) renames->push_back({from, to});
+        return true;
+    };
+    int changed = 0;
+    std::vector<int> done;
+    for (int i : chosen) {
+        if (i < 0 || static_cast<std::size_t>(i) >= m.bones.size()) continue;
+        if (std::find(done.begin(), done.end(), i) != done.end()) continue;
+        const std::string name = m.bones[static_cast<std::size_t>(i)].name;
+        const auto other = mirrored_bone_name(name);
+        if (!other) continue;
+        const int partner = m.find_bone(*other);
+        if (partner < 0) {
+            if (rename(i, *other)) ++changed;
+        } else if (is_chosen(partner)) {
+            const std::string temp = unique_bone_name(m, name + "_flip");
+            if (rename(i, temp) && rename(partner, name) && rename(i, *other)) changed += 2;
+            done.push_back(partner);
+        }
+        done.push_back(i);
+    }
+    return changed;
+}
+
+std::vector<std::string> extrude_mirrored(RigModel& m, const std::vector<int>& from, int axis) {
+    // Names are snapshotted: a name is a stable handle while the list grows.
+    std::vector<std::string> sources;
+    for (int i : from) {
+        if (i >= 0 && static_cast<std::size_t>(i) < m.bones.size()) sources.push_back(m.bones[static_cast<std::size_t>(i)].name);
+    }
+    auto free_stem = [&]() {
+        for (int n = 0; n < 100000; ++n) {
+            const std::string stem = (n == 0) ? std::string("bone") : "bone_" + std::to_string(n);
+            if (m.find_bone(stem) < 0 && m.find_bone(stem + "_l") < 0 && m.find_bone(stem + "_r") < 0) return stem;
+        }
+        return std::string("bone");
+    };
+    auto reflect = [&](glm::vec3 p) { p[axis] = -p[axis]; return p; };
+
+    std::vector<std::string> created;
+    std::vector<std::string> handled;
+    for (const std::string& name : sources) {
+        if (std::find(handled.begin(), handled.end(), name) != handled.end()) continue;
+        const int src = m.find_bone(name);
+        if (src < 0) continue;
+        const RigModelBone fb = m.bones[static_cast<std::size_t>(src)];
+        const glm::vec3 along = fb.tail - fb.head;
+        const float len = std::max(glm::length(along), 0.2f);
+        const glm::vec3 dir = glm::length(along) > 1e-6f ? glm::normalize(along) : glm::vec3(0.0f, 0.0f, 1.0f);
+        const std::string stem = free_stem();
+        const auto partner_name = mirrored_bone_name(name);
+        if (partner_name) {
+            // A sided bone: its child keeps its side, and the partner grows the mirror image.
+            const bool left = (fb.head[axis] + fb.tail[axis]) < 0.0f;
+            const glm::vec3 tip = fb.tail + dir * len;
+            const std::string own = stem + (left ? "_l" : "_r");
+            if (m.extrude_bone(src, own, tip) >= 0) created.push_back(own);
+            const int partner = m.find_bone(*partner_name);
+            if (partner >= 0) {
+                const std::string far = stem + (left ? "_r" : "_l");
+                if (m.extrude_bone(partner, far, reflect(tip)) >= 0) created.push_back(far);
+                handled.push_back(*partner_name);
+            }
+        } else {
+            // A centre bone forks: one child out to each side.
+            glm::vec3 out(0.0f);
+            out[axis] = 1.0f;
+            const glm::vec3 tip = fb.tail + (dir + out) * (len * 0.7f);
+            if (m.extrude_bone(src, stem + "_r", tip) >= 0) created.push_back(stem + "_r");
+            const int again = m.find_bone(name);
+            if (again >= 0 && m.extrude_bone(again, stem + "_l", reflect(tip)) >= 0) created.push_back(stem + "_l");
+        }
+        handled.push_back(name);
+    }
+    return created;
+}
+
 RigMirrorMap build_rig_mirror_map(const RigModel& m, const rig_sel::RigSelection& sel, int axis) {
     (void)axis;
     RigMirrorMap map;

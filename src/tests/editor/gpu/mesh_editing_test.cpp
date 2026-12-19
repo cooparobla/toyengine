@@ -247,7 +247,11 @@ COOPA_TEST(shade_flat_and_smooth_reach_the_file_render_and_undo) {
     app.document().set_transform(sphere, centre, {0, 0, 0}, glm::vec3(1.5f), "Move");
     app.sync().apply(engine, app.document(), {ChangeScope::Transform, sphere});
     tick(engine, 6);
-    const fs::path mesh_file = project.assets() / "meshes/sphere.yaml";
+    // Each added primitive owns its mesh file, named after the first free "sphere*" stem.
+    const int sphere_mr = app.document().find_component(sphere, "MeshRenderer");
+    coopa::test::require(sphere_mr >= 0, "the new sphere has a MeshRenderer");
+    const fs::path mesh_file = project.assets() / "meshes" /
+        (get_string(app.document().find(sphere)->at("components").as_seq()[static_cast<size_t>(sphere_mr)], "mesh_path") + ".yaml");
     auto smooth_faces = [&]() {
         const EditMesh m = mesh_from_node(coopa::yaml::load_document(mesh_file));
         size_t n = 0;

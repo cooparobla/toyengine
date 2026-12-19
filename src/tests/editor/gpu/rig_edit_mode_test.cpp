@@ -75,6 +75,41 @@ COOPA_TEST(add_armature_creates_a_rig_and_enters_edit) {
     app.set_interaction_mode(InteractionMode::Object);
 }
 
+/** @brief A Rig component added by hand names no file. Its first Rig Edit save writes one AND
+ *         points the component at it, so the skeleton is not left in a file nothing loads. */
+COOPA_TEST(a_hand_added_rig_component_is_linked_to_the_file_its_first_edit_saves) {
+    EditorSession session;
+    auto& engine = session.engine;
+    auto& app = session.app;
+    auto& doc = app.document();
+
+    Node obj = doc.make_object("hand_rigged");
+    Node rig_comp = Node::mapping();
+    rig_comp["type"] = Node(std::string("Rig"));
+    obj["components"].as_seq().push_back(rig_comp);
+    const ObjectId id = doc.add_object(obj);
+    app.sync().rebuild(engine, doc);
+    tick(engine, 4);
+
+    doc.select(id);
+    coopa::test::require(app.set_interaction_mode(InteractionMode::Edit), "Edit opens Rig Edit on the hand-added Rig");
+    coopa::test::require(app.interaction_mode() == InteractionMode::RigEdit, "...reporting Rig Edit");
+    app.add_rig_bone();
+    tick(engine, 2);
+    coopa::test::require(app.rig_edit_model().bones.size() == 1, "a bone was added");
+    app.set_interaction_mode(InteractionMode::Object);   // leaving the mode saves
+    tick(engine, 2);
+
+    const int ci = doc.find_component(id, "Rig");
+    coopa::test::require(ci >= 0, "the Rig component is still there");
+    const std::string rel = get_string(doc.find(id)->at("components").as_seq()[static_cast<size_t>(ci)], "rig");
+    coopa::test::require(!rel.empty(), "the component now names its rig file");
+    coopa::test::require(coopa::yaml::document_exists(session.project.assets() / rel),
+                        "...and that file exists: " + rel);
+    const toy::rig::RigAsset asset = toy::rig::parse_rig(coopa::yaml::load_document(session.project.assets() / rel));
+    expect(asset.bones.size() == 1, "...holding the bone that was added");
+}
+
 /** @brief Shift+A adds a root bone; E extrudes a connected child from its tail; G on the
  *         child's picked tail endpoint moves it by exactly the typed world-space delta. The
  *         first edit saves a rigs/<object-name>.yaml AND adds a Rig component pointing at it,

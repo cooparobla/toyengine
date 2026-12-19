@@ -67,6 +67,18 @@ AutoWeightReport apply_auto_weights(EditMesh& m, const std::vector<BoneSegments>
  */
 AutoWeightReport add_empty_bone_groups(EditMesh& m, const std::vector<BoneSegments>& bones);
 
+/**
+ * @brief Carries the whole mesh through `xf`: positions as points, authored normals and
+ *        tangents as directions, and the winding reversed when `xf` mirrors.
+ *
+ * A bind uses it to move a mesh's vertices into its rig's space, which is the space
+ * SkinnedMeshRenderer reads them in.
+ *
+ * @param m  Mesh to transform in place.
+ * @param xf Transform applied about the origin.
+ */
+void bake_transform(EditMesh& m, const glm::mat4& xf);
+
 } // namespace toy::editor
 
 #endif // TOYEDITOR_MESH_AUTO_WEIGHTS_H

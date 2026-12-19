@@ -49,6 +49,7 @@
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <string>
@@ -302,6 +303,10 @@ private:
     std::vector<std::string> bone_paths_;
     std::string rig_path_;
     toy::rig::Rig* rig_ = nullptr;
+    /// The rig asset revision resolve_bones_() last ran against, or -1 while the asset was not
+    /// loaded. update_palette_() resolves again when it moves, so bones added to the rig, or a
+    /// rest pose edited, reach a skin that is already bound.
+    int64_t rig_revision_ = -1;
     std::vector<int> bone_indices_;       // resolved when the source loads; -1 = unresolved
     std::vector<glm::mat4> inverse_bind_; // parallel to bone_indices_
 

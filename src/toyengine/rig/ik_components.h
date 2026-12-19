@@ -59,6 +59,11 @@ public:
 
     virtual void solve(float dt) = 0;
 
+    /** @brief Forgets the resolved rig, bones, target and pole; the next bind() or solve() resolves them again. */
+    virtual void rebind() = 0;
+    /** @brief Resolves the rig, bones, target and pole now, if they are not already. */
+    virtual void bind() = 0;
+
     /** @brief The rig this solver poses, or null if none was found. Bound at start()/bind(). */
     Rig* rig() const { return _rig; }
 
@@ -134,8 +139,8 @@ public:
     bool match_target_rotation = false;
 
     void start() override { bind(); }
-    void rebind() { _bound = false; }
-    void bind() { if (!_bound) bind_(); }
+    void rebind() override { _bound = false; }
+    void bind() override { if (!_bound) bind_(); }
 
     const toy::anim::ik::TwoBoneResult& last_result() const { return _result; }
 
@@ -243,8 +248,8 @@ public:
     bool match_target_rotation = false;
 
     void start() override { bind(); }
-    void rebind() { _bound = false; }
-    void bind() { if (!_bound) bind_(); }
+    void rebind() override { _bound = false; }
+    void bind() override { if (!_bound) bind_(); }
 
     const std::vector<int>& bones() const { return _chain; }
     bool reached() const { return _reached; }
@@ -333,7 +338,8 @@ public:
     float smoothing = 0.0f;
 
     void start() override { bind_(); }
-    void rebind() { _bound = false; }
+    void rebind() override { _bound = false; }
+    void bind() override { if (!_bound) bind_(); }
 
     const glm::quat& applied_delta() const { return _smoothed; }
 

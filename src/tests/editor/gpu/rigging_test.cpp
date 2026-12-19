@@ -8,7 +8,13 @@
 
 #include <coopa/testing/test.h>
 
+#include <toyengine/rig/rig_component.h>
 #include <toyengine/scene/skinned_mesh_renderer.h>
+
+#include <glm/gtc/quaternion.hpp>
+
+#include <optional>
+#include <set>
 
 #include "editor/support/editor_session.h"
 
@@ -17,6 +23,7 @@ COOPA_TEST_SUITE("rigging");
 namespace toy::editor::testing {
 
 using coopa::test::require;
+using coopa::test::expect_near;
 
 namespace {
 
@@ -115,17 +122,143 @@ COOPA_TEST(bind_to_rig_with_automatic_weights_deforms_the_mesh) {
     expect(!file.contains("joints") && !file.contains("inverse_bind_matrices"),
            "bind: and carry no exported bone palette to outrank them");
 
-    // KNOWN GAP: the live runtime bend used to be verified here too. SkinnedMeshRenderer::
-    // find_rig_() now only ever finds a toy::rig::Rig COMPONENT (toyengine/scene/
-    // skinned_mesh_renderer.cpp) -- it no longer walks a bare SceneObject chain the way the
-    // editor's own Bind to Rig tool (bind_targets_()/rig_bone_segments_(), above) still does.
-    // "Rig" here has no Rig component, so find_rig_() returns null and every vertex group is
-    // written correctly but resolves to no live bone. Baking the vertex groups into the mesh
-    // FILE (verified above) is still real and correct; making the editor also synthesize a
-    // toy::rig::Rig asset from the SceneObject chain it just walked (or bind directly
-    // against an existing one, for a rig already on the new system) is the follow-up fix.
+    // A rig made of joint objects carries no toy::rig::Rig component, which is the only thing
+    // SkinnedMeshRenderer::find_rig_() resolves, so this bind is verified in the mesh FILE. The
+    // live bend is verified on an armature below.
     auto* live_skin = skinned(app, skin);
     require(live_skin != nullptr, "bind: the live object is a SkinnedMeshRenderer");
+}
+
+/**
+ * @brief The route a character is actually built by: Add > Armature, extrude a bone, then bind
+ *        a mesh that sits BESIDE the armature and off its origin. The mesh ends up a child of
+ *        the armature in the armature's space without moving on screen, its groups are the
+ *        armature's bones, the live mesh bends with a posed bone, and renaming a bone renames
+ *        the group that skins to it.
+ */
+COOPA_TEST(bind_to_an_armature_bakes_the_mesh_into_rig_space_and_deforms_it) {
+    using coopa::input::Key;
+    const float k_offset = 0.1f;
+    EditorSession session({.prepare = [](Project& project) {
+        coopa::yaml::save_document(project.assets() / "meshes" / "limb.yaml",
+                                   mesh_to_node(tube_mesh(0.3f, 1.5f, 12, 13)));
+    }});
+    auto& engine = session.engine;
+    auto& app = session.app;
+    auto& doc = app.document();
+    auto& in = session.in;
+
+    // Add > Armature seeds a root bone and opens Rig Edit; E extrudes a child, G Z 1 lengthens it.
+    const ObjectId rig = app.create_armature();
+    app.sync().rebuild(engine, doc);
+    glm::vec3 rig_pos(0.0f), rig_rot(0.0f), rig_scl(1.0f);
+    require(doc.get_transform(rig, rig_pos, rig_rot, rig_scl), "the armature has a transform");
+    app.camera().focus = rig_pos + glm::vec3(0.0f, 0.0f, 0.5f);
+    app.camera().distance = 4.0f;
+    app.camera().apply();
+    tick(engine, 4);
+    doc.select(rig);
+    require(app.interaction_mode() == InteractionMode::RigEdit, "Add > Armature opens Rig Edit");
+    in.move(glm::vec2(app.viewport_box().center()));
+    app.select_rig_bone(0);
+    in.key(Key::E);
+    tick(engine, 2);
+    require(app.rig_edit_model().bones.size() == 2, "E extruded a second bone");
+    glm::vec2 px;
+    require(engine.world_to_window(rig_pos + app.rig_edit_model().bones[1].tail, px), "the new tail is on screen");
+    in.click(px / in.scale);
+    in.key(Key::G);
+    in.key(Key::Z);
+    in.key(Key::Num1);
+    in.key(Key::Enter);
+    tick(engine, 2);
+    const std::string root_bone = app.rig_edit_model().bones[0].name;
+    const std::string tip_bone = app.rig_edit_model().bones[1].name;
+    require(app.rig_edit_model().bones[1].tail.z > 1.0f, "the child bone was lengthened");
+    app.set_interaction_mode(InteractionMode::Object);   // leaving the mode saves the rig
+    tick(engine, 4);
+
+    // The mesh: a root object beside the armature, shifted off it on X.
+    const ObjectId skin = doc.add_object(doc.make_object("Skin"));
+    doc.set_transform(skin, rig_pos + glm::vec3(k_offset, 0.0f, 0.0f), {}, {1, 1, 1}, "place");
+    Node renderer = default_component("MeshRenderer");
+    renderer["mesh_path"] = Node(std::string("limb"));
+    doc.add_component(skin, renderer);
+    app.sync().rebuild(engine, doc);
+    tick(engine, 4);
+
+    // Mesh and armature selected together, as Ctrl+P would have them.
+    doc.select(rig);
+    doc.select(skin, /*additive=*/true);
+    ObjectId bind_skin = 0, bind_rig = 0;
+    require(app.bind_targets(bind_skin, bind_rig), "a mesh and an armature selected together offer a bind");
+    expect(bind_skin == skin && bind_rig == rig, "...of that mesh to that armature");
+    require(app.bind_selection_to_rig(BindWeights::Automatic), "the bind runs");
+    app.sync().rebuild(engine, doc);
+    tick(engine, 12);   // the SkinnedMeshRenderer loads its source asynchronously
+
+    // Structure: a child of the armature, untransformed, skinned, found without a `rig:` path.
+    const std::optional<ObjectId> parent = doc.parent_of(skin);
+    expect(parent && *parent == rig, "bind: the mesh is parented under the armature");
+    glm::vec3 pos(1.0f), rot(1.0f), scl(0.0f);
+    require(doc.get_transform(skin, pos, rot, scl), "the skin has a transform");
+    expect(glm::length(pos) < 1e-5f && glm::length(rot) < 1e-5f && glm::length(scl - glm::vec3(1.0f)) < 1e-5f,
+           "bind: ...with an identity transform");
+    const Node smr = component_of(doc, skin, "SkinnedMeshRenderer");
+    expect(get_string(smr, "mesh_path") == "limb", "bind: the mesh moved onto a SkinnedMeshRenderer");
+    expect(get_string(smr, "rig").empty(), "bind: no `rig:` path is needed under the armature");
+
+    // The file: vertices shifted into rig space, groups named after the armature's bones.
+    const fs::path mesh_file = session.project.assets() / "meshes" / "limb.yaml";
+    {
+        const EditMesh baked = mesh_from_node(coopa::yaml::load_document(mesh_file));
+        float min_x = 1e9f, max_x = -1e9f;
+        for (const glm::vec3& p : baked.positions) { min_x = std::min(min_x, p.x); max_x = std::max(max_x, p.x); }
+        expect_near(0.5f * (min_x + max_x), k_offset, 1e-3f, "bind: the mesh's offset from the armature is baked into its vertices");
+        std::set<std::string> groups(baked.groups.begin(), baked.groups.end());
+        expect(groups.count(root_bone) && groups.count(tip_bone), "bind: the groups are the armature's bones");
+    }
+
+    // Live: at rest the skin draws its bind pose; posing the child bone bends the far end.
+    auto* live_skin = skinned(app, skin);
+    require(live_skin != nullptr, "bind: the live object is a SkinnedMeshRenderer");
+    auto* rig_live = app.sync().live(rig);
+    auto* rig_comp = rig_live ? rig_live->get_component<toy::rig::Rig>() : nullptr;
+    require(rig_comp != nullptr && rig_comp->is_loaded(), "the armature's Rig is loaded");
+    const int tip = rig_comp->find_bone(tip_bone);
+    require(tip >= 0, "the live rig has the extruded bone");
+    const std::vector<toy::scene::SkinnedMeshRenderer::Vertex> rest = live_skin->skin_now();
+    require(!rest.empty(), "the skin has vertices");
+    float rest_max_x = -1e9f;
+    size_t top = 0;
+    for (size_t i = 0; i < rest.size(); ++i) {
+        rest_max_x = std::max(rest_max_x, rest[i].position.x);
+        if (rest[i].position.z > rest[top].position.z) top = i;
+    }
+    expect_near(rest_max_x, k_offset + 0.3f, 1e-3f, "bind: at rest the skin sits exactly where the mesh was");
+
+    rig_comp->pose(static_cast<size_t>(tip)).rotation = glm::angleAxis(glm::radians(60.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+    const std::vector<toy::scene::SkinnedMeshRenderer::Vertex> bent = live_skin->skin_now();
+    const float top_shift = glm::length(bent[top].position - rest[top].position);
+    expect(top_shift > 0.2f, "bind: posing the extruded bone moves the far end of the mesh (moved " + std::to_string(top_shift) + ")");
+    float base_shift = 0.0f;
+    for (size_t i = 0; i < rest.size(); ++i) {
+        if (rest[i].position.z < 0.05f) base_shift = std::max(base_shift, glm::length(bent[i].position - rest[i].position));
+    }
+    expect(base_shift < 0.5f * top_shift,
+           "bind: ...and the base, mostly held by the root bone, moves far less (moved " + std::to_string(base_shift) + ")");
+    rig_comp->pose(static_cast<size_t>(tip)).rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+
+    // Renaming the bone renames the group, so the skin stays attached.
+    doc.select(rig);
+    require(app.set_interaction_mode(InteractionMode::Edit), "Edit on the armature reopens Rig Edit");
+    app.select_rig_bone(app.rig_edit_model().find_bone(tip_bone));
+    app.rename_selected_rig_bone("forearm");
+    app.set_interaction_mode(InteractionMode::Object);
+    tick(engine, 4);
+    const EditMesh renamed = mesh_from_node(coopa::yaml::load_document(mesh_file));
+    std::set<std::string> groups(renamed.groups.begin(), renamed.groups.end());
+    expect(groups.count("forearm") && !groups.count(tip_bone), "rename: the mesh's vertex group follows the bone's new name");
 }
 
 /**

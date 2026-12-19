@@ -26,6 +26,7 @@
 #include "editor/mesh/mesh_ops.h"
 #include "editor/mesh/mesh_topology.h"
 #include "editor/mesh/paint.h"
+#include "editor/mesh/character_base.h"
 #include "editor/mesh/primitives.h"
 #include "editor/mesh/sculpt.h"
 #include "editor/rig/rig_model.h"
@@ -142,7 +143,7 @@ struct EditVisibility {
 struct KeyDrag { bool active = false; float start_x = 0.0f; float dt = 0.0f; };
 
 struct LastOp {
-    enum class Kind { None, LoopCut, Subdivide, CatmullClark, AddMeshPrimitive, AddObjectPrimitive } kind = Kind::None;
+    enum class Kind { None, LoopCut, Subdivide, CatmullClark, AddMeshPrimitive, AddObjectPrimitive, AddCharacter } kind = Kind::None;
     EditMesh base;
     MeshSelection base_sel;
     uint64_t revision_after = 0;
@@ -152,6 +153,9 @@ struct LastOp {
     int levels = 1;
     PrimitiveParams prim;
     glm::mat4 prim_xf{1.0f};
+    CharacterBaseParams character;   ///< Add > Character: the starter body's size and build.
+    std::filesystem::path character_mesh;   ///< Add > Character: the body mesh file it wrote.
+    std::filesystem::path character_rig;    ///< Add > Character: the rig file it wrote.
     ObjectId object = 0;             ///< Object-mode Add: the object created.
     uint64_t doc_revision_after = 0;
 };

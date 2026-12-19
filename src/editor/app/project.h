@@ -237,13 +237,26 @@ public:
      * list; plus any TwoBoneIK/ChainIK/LookAtIK/BoneAttachment ANYWHERE whose own `rig:` field
      * names this asset directly (they can live on a different object than the Rig itself).
      *
-     * Mesh vertex-group names are NOT rewritten here (a skinned mesh asset's own, separate
-     * subsystem -- see rig_model.h's doc) -- a renamed bone and its mesh's group keep their old
-     * names in sync only if the caller also updates the mesh, same as the engine would require.
+     * A SkinnedMeshRenderer under the rig follows too: its `bones:` entries, and the vertex
+     * group of that name in the mesh file it draws, since a skin resolves its groups against
+     * the rig's bones by name.
      *
+     * @param renamed_meshes When given, receives the mesh files whose vertex group was renamed,
+     *                       for a caller holding one of them open.
      * @return How many files were actually changed.
      */
-    int rename_rig_bone_everywhere(const std::string& rig_rel_path, const std::string& from, const std::string& to);
+    int rename_rig_bone_everywhere(const std::string& rig_rel_path, const std::string& from, const std::string& to,
+                                   std::vector<fs::path>* renamed_meshes = nullptr);
+
+    /**
+     * @brief Renames vertex group `from` to `to` in the mesh file at `mesh_path`.
+     *
+     * A mesh that already has a group named `to` is left alone: merging two groups is a weight
+     * edit, not a rename.
+     *
+     * @return Whether the file was rewritten.
+     */
+    static bool rename_mesh_vertex_group(const fs::path& mesh_path, const std::string& from, const std::string& to);
 
     // --- recent projects (~/.toyengine_editor.yaml) ---
 

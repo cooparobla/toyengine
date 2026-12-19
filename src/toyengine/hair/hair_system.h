@@ -76,6 +76,8 @@ namespace memory { class Allocator; }
 namespace scene { class SceneObject; }
 } // namespace coopa
 
+namespace toy::scene { class SkinnedMeshRenderer; }
+
 namespace toy {
 namespace hair {
 
@@ -172,6 +174,12 @@ private:
         /// a guide reproduces the strand's own shape rather than snapping it onto the guide.
         std::vector<glm::vec3>     bind_offsets;
 
+        // --- Static grooms on a skinned scalp ------------------------------------------------
+        /// The skin's palette index of the bone holding most of the scalp the roots grew on,
+        /// or -1 (none, or not worked out yet -- see `scalp_bone_known`).
+        int  scalp_bone = -1;
+        bool scalp_bone_known = false;
+
         bool built = false;
         bool pending = false;                ///< Could not read its scalp yet; holds warm-up open.
 
@@ -235,6 +243,19 @@ private:
     void release_strands_(Groom& groom, coopa::scene::Scene& scene);
     /// Pushes this frame's root transforms into the solver, before Physics steps.
     void drive_strand_roots_(Groom& groom, Hair& hair, coopa::scene::Scene& scene);
+
+    /**
+     * @brief Carries a STATIC groom along with a skinned scalp, by the one bone that holds most
+     *        of the scalp its roots grew on.
+     *
+     * A static groom's strands are built once, in the scalp's bind pose. The patch of skin hair
+     * grows from -- a head, a chin -- is weighted almost wholly to one bone, so that bone's
+     * skinning matrix moves the whole groom exactly as it moves the patch: one matrix on the
+     * strand object's transform, with no strand rebuilt. Where a scalp spans several bones the
+     * groom follows the strongest and drifts from the rest, which is what a simulated groom
+     * (whose guide roots are recomputed on the deformed triangles) is for.
+     */
+    void follow_skinned_scalp_(Groom& groom, Hair& hair, toy::scene::SkinnedMeshRenderer& skin);
     /**
      * Resolves `hair.params.collide_with` into bodies, re-resolving only when the name list
      * changed or a cached id went stale (the named object's Rigidbody not yet bound, or the

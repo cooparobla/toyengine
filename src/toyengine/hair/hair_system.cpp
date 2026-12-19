@@ -1,5 +1,10 @@
 #include "toyengine/hair/hair_system.h"
 
+#ifndef GLM_ENABLE_EXPERIMENTAL
+#define GLM_ENABLE_EXPERIMENTAL
+#endif
+#include <glm/gtx/matrix_decompose.hpp>
+
 #include <algorithm>
 #include <cstring>
 #include <iostream>
@@ -259,11 +264,13 @@ void HairSystem::execute(Scene& scene, const coopa::scene::FrameContext&) {
                  (hair->params.hash() != groom.params_hash || guides_hash != groom.guides_hash))) {
                 build_on_(key, groom, *hair, scalp, std::move(guides), guides_hash, scene);
                 bind_strands_(groom, *hair, scene);
+                groom.scalp_bone_known = false;   // new roots: the bone under them is worked out again
             } else if (groom.params.simulate && !groom.strands.is_valid()) {
                 bind_strands_(groom, *hair, scene);
             }
             republish_if_missing_(key, groom, *hair, scene);
             drive_strand_roots_(groom, *hair, scene);
+            follow_skinned_scalp_(groom, *hair, *skin);
             refresh_material_(groom, *hair);
             continue;
         }
@@ -580,6 +587,63 @@ void HairSystem::bind_strands_(Groom& groom, Hair& hair, Scene& scene) {
             groom.bind_offsets[i * static_cast<std::size_t>(points) + k] = mine[k] - blended;
         }
     }
+}
+
+void HairSystem::follow_skinned_scalp_(Groom& groom, Hair& hair, toy::scene::SkinnedMeshRenderer& skin) {
+    if (hair.owner == nullptr) return;
+    SceneObject* child = find_child_(*hair.owner);
+    auto* tc = child != nullptr ? child->get_component<TransformComponent>() : nullptr;
+    if (tc == nullptr) return;
+    auto place = [&](const glm::mat4& local) {
+        glm::vec3 pos, scale, skew;
+        glm::quat rot;
+        glm::vec4 persp;
+        if (!glm::decompose(local, scale, rot, pos, skew, persp)) return;
+        tc->transform().set_position(pos);
+        tc->transform().set_rotation_quat(glm::normalize(rot));
+        tc->transform().set_scale(scale);
+    };
+    // A simulated groom's strands follow their guides, which already ride the deformed scalp.
+    if (groom.params.simulate) {
+        place(glm::mat4(1.0f));
+        return;
+    }
+    const auto* src = skin.source();
+    if (src == nullptr || groom.set.roots.empty()) return;
+
+    if (!groom.scalp_bone_known) {
+        // Each root votes for the bones of the triangle it grew on, by its place in the triangle
+        // and their weights there.
+        std::vector<float> votes;
+        for (const StrandRoot& root : groom.set.roots) {
+            const std::size_t t = static_cast<std::size_t>(root.triangle) * 3u;
+            if (t + 2 >= src->indices.size()) continue;
+            for (int corner = 0; corner < 3; ++corner) {
+                const std::size_t v = src->indices[t + static_cast<std::size_t>(corner)];
+                if (v >= src->joints.size() || v >= src->weights.size()) continue;
+                for (int c = 0; c < 4; ++c) {
+                    const int joint = src->joints[v][c];
+                    if (joint < 0) continue;
+                    if (static_cast<std::size_t>(joint) >= votes.size()) votes.resize(static_cast<std::size_t>(joint) + 1, 0.0f);
+                    votes[static_cast<std::size_t>(joint)] += src->weights[v][c] * root.bary[corner];
+                }
+            }
+        }
+        groom.scalp_bone = -1;
+        float best = 0.0f;
+        for (std::size_t j = 0; j < votes.size(); ++j) {
+            if (votes[j] > best) { best = votes[j]; groom.scalp_bone = static_cast<int>(j); }
+        }
+        groom.scalp_bone_known = true;
+    }
+    const std::vector<glm::mat4>& palette = skin.updated_skin_matrices();
+    if (groom.scalp_bone < 0 || static_cast<std::size_t>(groom.scalp_bone) >= palette.size()) {
+        place(glm::mat4(1.0f));
+        return;
+    }
+    // The palette maps a bind-pose point to its skinned place, both in the scalp object's own
+    // space -- which is the space the strands were built in and the strand object hangs in.
+    place(palette[static_cast<std::size_t>(groom.scalp_bone)]);
 }
 
 void HairSystem::drive_strand_roots_(Groom& groom, Hair& hair, Scene& scene) {

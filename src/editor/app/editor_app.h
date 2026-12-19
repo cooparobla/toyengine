@@ -265,6 +265,9 @@ public:
     void set_show_origins(bool on) { show_origins_ = on; }
     bool show_origins() const { return show_origins_; }
     void set_show_glyphs(bool on) { show_glyphs_ = on; }
+    /** @brief The Bones overlay: rigs' skeletons drawn outside Pose and Rig Edit mode. */
+    void set_show_bones(bool on) { show_bones_ = on; }
+    bool show_bones() const { return show_bones_; }
     bool show_glyphs() const { return show_glyphs_; }
     float grid_step() const { return grid_step_(); }
     /** @brief Tests: treat scrolls as trackpad gestures (or a wheel); queue a pinch. */
@@ -579,6 +582,20 @@ public:
      */
     ObjectId create_armature();
 
+    /**
+     * @brief Add > Character: a starter humanoid (mesh/character_base.h) as a rig object with a
+     *        skinned body under it, each in a file of its own.
+     *
+     * The root carries the `Rig` and a `SkeletalAnimator`; its `body` child carries the
+     * material on a `MeshRenderer` and the mesh on a `SkinnedMeshRenderer`. The body's size and
+     * build stay adjustable in the Adjust Last Operation panel until the next edit.
+     *
+     * @param name What the character and its mesh, rig and clip files are named after; made
+     *             unique against the scene and the project's files.
+     * @return The root object, or 0 when the files could not be written.
+     */
+    ObjectId create_character(const std::string& name = "character");
+
     /** @brief The selection minus inherited children (they come from an object asset: not deleted, moved or copied here). */
     std::vector<ObjectId> own_selection_();
 
@@ -587,7 +604,7 @@ public:
     void duplicate_selected();
 
     /** @brief Which document Ctrl+Z acts on: what the user is looking at / pointing at. */
-    enum class UndoTarget { Scene, Mesh, Material, Theme, Config, Clip, NodeGraph, RigEdit };
+    enum class UndoTarget { Scene, Mesh, Material, Theme, Config, Clip, NodeGraph, RigEdit, Pose };
     UndoTarget undo_target_() const;
 
     void undo();
@@ -1099,6 +1116,8 @@ private:
 
     /** @brief The closest bone of the current pose_rig_component_() to `px`, or -1. */
     int pick_bone_(glm::vec2 px);
+    /** @brief The bone of `rig` under window pixel `px` at its current pose, or -1. */
+    int pick_bone_of_(toy::rig::Rig& rig, glm::vec2 px);
     /** @brief A click in Pose mode on a toy::rig::Rig: picks a bone into pose_bones_selected_. */
     void rig_pose_click_select_(glm::vec2 px, bool shift);
     /** @brief A box-drag in Pose mode: every bone whose head projects inside the box. */
@@ -1131,6 +1150,56 @@ private:
      *         first) state's clip first if none is open yet, and saves the file immediately --
      *         there is no Timeline save button for this model yet (see bone_clip_model.h). */
     void rig_pose_insert_keys_();
+    /**
+     * @brief Makes a new, empty skeletal clip for the posed rig and opens it for keying.
+     *
+     * Adds a `SkeletalAnimator` to the rig object when it has none, appends a state named after
+     * the first free "clip", "clip_1"..., and writes its file under
+     * `animations/<rig object>/`.
+     *
+     * @return The new state's name, or empty when the rig lives in a prefab instance (its
+     *         SkeletalAnimator is the asset's to edit) or the file could not be written.
+     */
+    std::string rig_pose_new_clip_();
+
+    // --- Pose Mode undo ---
+    //
+    // One timeline for everything Pose Mode edits on a toy::rig::Rig: the bones' pose and the
+    // bone clip being keyed. A step holds both, so undoing an inserted key also puts the pose
+    // back to what it was when the key went in.
+
+    /** @brief The posed rig's pose channels and the open bone clip, as one undoable state. */
+    struct PoseSnapshot {
+        std::vector<toy::rig::Rig::PoseChannel> pose;
+        BoneClipModel clip;
+        bool has_clip = false;   ///< A bone clip was open; `clip` is its model.
+    };
+    struct PoseUndoStep {
+        std::string label;
+        std::string merge_key;
+        PoseSnapshot before;
+        PoseSnapshot after;
+    };
+    /** @brief Pushes one Pose Mode undo step when it goes out of scope: declare it at the top
+     *         of an operation, and whatever the operation changed becomes the step. */
+    struct PoseUndoScope {
+        EditorApp& app;
+        std::string label;
+        PoseSnapshot before;
+        std::string merge_key;
+        ~PoseUndoScope() { app.pose_push_undo_(label, std::move(before), merge_key); }
+    };
+    PoseSnapshot pose_snapshot_() const;
+    void pose_restore_(const PoseSnapshot& s);
+    /**
+     * @brief Records `before` -> the current state as one step, unless nothing changed.
+     * @param merge_key Not empty: folds into the previous step when it carries the same label
+     *                  and key and no merge has been ended since (a drag is one step).
+     */
+    void pose_push_undo_(const std::string& label, PoseSnapshot before, const std::string& merge_key = {});
+    /** @brief Ends the running merge, so the next step starts a new one (mouse released). */
+    void pose_undo_end_merge_() { pose_undo_merging_ = false; }
+    void pose_undo_(bool redo);
 
     // --- rig edit mode (authoring a RigModel's rest skeleton) ---
     //
@@ -1183,7 +1252,20 @@ private:
     /** @brief Ctrl+N: 0 = +Z up, 1 = -Z, 2 = +X, 3 = to the 3D cursor, 4 = to the active bone. */
     void rig_edit_recalc_roll_(int mode);
     void rig_edit_align_to_active_();                    ///< Ctrl+Alt+A (roll only -- see rig_edit_ops.h)
-    void rig_edit_symmetrize_();
+    /** @brief Symmetrize from the +X side (`from_positive`) or the -X side, naming unsided
+     *         off-centre bones by the side they stand on first so they take part. */
+    void rig_edit_symmetrize_(bool from_positive = true);
+    /** @brief Shift+E: extrudes each selected tail and its mirror image, and turns X-Axis
+     *         Mirror on so the grab that follows moves both sides. */
+    void rig_edit_extrude_mirrored_();
+    /** @brief Auto-Name Left/Right on the selected bones, repointing what addresses them. */
+    void rig_edit_auto_name_sides_();
+    /** @brief Flip Names on the selected bones, repointing what addresses them. */
+    void rig_edit_flip_names_();
+    /** @brief Repoints everything that addresses bone `from` of the open rig to `to`: clips,
+     *         IK, attachments, ragdolls, and the vertex groups of the meshes skinned to it.
+     *  @return How many files changed. */
+    int rig_edit_repoint_bone_(const std::string& from, const std::string& to);
     /** @brief The 3D cursor in RIG space, for the operators that aim at a point. */
     glm::vec3 rig_edit_cursor_rig_() const;
     /** @brief Mirrors the just-transformed bones onto their `_l`/`_r` partners, inside the SAME
@@ -1334,6 +1416,98 @@ public:
     void delete_selected_rig_bone() { rig_edit_delete_selected_(); }
     void set_selected_rig_bone_roll(float degrees) { rig_edit_set_roll_(degrees); }
     void rename_selected_rig_bone(const std::string& to) { rig_edit_rename_selected_(to); }
+
+    /**
+     * @brief The object Pose Mode would open on: the rig being posed, else the Animator or Rig
+     *        at or above the primary selection.
+     * @return 0 when the selection has no rig to pose.
+     */
+    /**
+     * @brief Object > Parent > Bone: makes `object` ride bone `bone` of the Rig on `rig_object`,
+     *        staying where it is on screen.
+     *
+     * The object goes under the rig object when it is not already, gains (or repoints) a
+     * `BoneAttachment`, and its own Transform becomes its offset from the bone's head.
+     *
+     * @return False when `rig_object` has no loaded Rig or the rig has no such bone.
+     */
+    bool parent_to_bone(ObjectId object, ObjectId rig_object, const std::string& bone);
+
+    /**
+     * @brief The rig Object > Parent > Bone would attach the active object to: the rig being
+     *        posed, else another selected object carrying a Rig, else the nearest Rig above it.
+     * @return 0 when there is none, or when the active object is that rig itself.
+     */
+    ObjectId bone_parent_rig() const;
+
+    /** @brief Replaces Pose Mode's bone selection (indices into the posed rig), for tests and panels. */
+    void select_pose_bones(std::vector<int> bones) { pose_bones_selected_ = std::move(bones); }
+    /** @brief Weight Paint: locks or unlocks the vertex group named `group` against strokes. */
+    void set_group_locked(const std::string& group, bool locked) {
+        if (locked) locked_groups_.insert(group); else locked_groups_.erase(group);
+    }
+    bool group_locked(const std::string& group) const { return locked_groups_.count(group) != 0; }
+    /** @brief Weight Paint: the vertex group strokes paint into (an index into the open mesh's groups). */
+    uint32_t active_vertex_group() const { return active_group_; }
+    /**
+     * @brief Weight Paint: makes the group of the bone under window pixel `px` the active one,
+     *        creating the group when the mesh has none of that name (Ctrl+Shift+click).
+     * @return Whether a bone of the open mesh's rig was under the cursor.
+     */
+    bool pick_weight_group_at(glm::vec2 px);
+
+    /** @brief Pose Mode: a new empty skeletal clip on the posed rig, opened for keying. */
+    std::string new_pose_clip() { return rig_pose_new_clip_(); }
+    /** @brief Pose Mode: keys the selected bones' pose at the playhead (I). */
+    void insert_pose_keys() { rig_pose_insert_keys_(); }
+    /** @brief The skeletal clip Pose Mode is keying into. */
+    const BoneClipModel& pose_clip_model() const { return rig_pose_clip_.model; }
+    /**
+     * @brief Object > Add Hair: gives the active mesh object a `Hair` component, so a groom
+     *        grows from its faces. On a skinned mesh the groom follows the skin.
+     * @return False when the active object has no mesh, or already grows hair.
+     */
+    bool add_hair_to_selection();
+    /** @brief Object > Parent > Make Garment on the selection (a mesh and a character). */
+    bool make_garment_from_selection();
+    /**
+     * @brief Turns the in-editor cloth simulation preview on or off.
+     *
+     * On: leaves any mesh or paint mode (which saves the paint), rebuilds the scene so garments
+     * pick the saved channels up, and lets them simulate outside Play. The preview only runs in
+     * Object Mode -- entering a mesh mode pauses it, since those modes show the unsimulated mesh.
+     */
+    void preview_cloth_simulation(bool on);
+    bool cloth_preview() const { return cloth_preview_; }
+    /**
+     * @brief Pose Mode's Add IK: makes bone `bone` of the posed rig reach for a target.
+     *
+     * A bone with two bones above it gets a `TwoBoneIK` over the three, with a target empty at
+     * the bone's head and a pole empty out past the middle joint, on the side the limb already
+     * bends toward. A bone with one above it gets a `ChainIK` over the two. The empties are
+     * children of the rig object, and the component sits on it.
+     *
+     * @return The target object, or 0 when the bone has no parent or the rig comes from an
+     *         object asset (which is where its IK is edited).
+     */
+    ObjectId add_ik_to_pose_bone(int bone);
+    /**
+     * @brief Pose Mode's Mirror IK: for every TwoBoneIK / ChainIK on the posed rig whose bones
+     *        carry a side, adds the opposite side's solver with mirrored target and pole
+     *        empties, unless that side already has one.
+     * @return How many solvers were added.
+     */
+    int mirror_pose_ik();
+    /**
+     * @brief Pose Mode's Bake IK to Clip: keys, at every frame of the open clip, each bone IK
+     *        moves, at the pose IK gives it there -- so the clip plays the same with IK off.
+     * @return How many bones were keyed; 0 when no clip is open or no solver moves anything.
+     */
+    int bake_pose_ik_to_clip();
+
+    /** @brief How many Pose Mode steps Ctrl+Z can take back. */
+    size_t pose_undo_depth() const { return pose_undo_steps_.size(); }
+    ObjectId pose_mode_target() const { return pose_rig_ ? pose_rig_ : pose_target_of_(doc_.primary()); }
     void reparent_selected_rig_bone(int new_parent) { rig_edit_reparent_selected_(new_parent); }
     void set_selected_rig_bone_connected(bool on) { rig_edit_set_connected_(on); }
     /** @brief The sidebar's numeric head/tail fields. Merge-keyed so a drag is one undo step,
@@ -1354,6 +1528,11 @@ public:
     void fill_rig_bones() { rig_edit_fill_(); }
     void merge_rig_bones() { rig_edit_merge_(); }
     void symmetrize_rig() { rig_edit_symmetrize_(); }
+    /** @brief Symmetrize copying from the chosen side of X. */
+    void symmetrize_rig_from(bool positive) { rig_edit_symmetrize_(positive); }
+    void extrude_selected_rig_bone_mirrored() { rig_edit_extrude_mirrored_(); }
+    void auto_name_selected_rig_bones() { rig_edit_auto_name_sides_(); }
+    void flip_selected_rig_bone_names() { rig_edit_flip_names_(); }
     void recalculate_rig_roll(int mode) { rig_edit_recalc_roll_(mode); }
     void align_rig_bones_to_active() { rig_edit_align_to_active_(); }
     void duplicate_selected_rig_bones() { rig_edit_duplicate_selected_(); }
@@ -1643,12 +1822,18 @@ private:
     PaintStroke paint_stroke_;
     SculptResize paint_resize_;
     uint32_t active_group_ = 0;
+    std::set<std::string> locked_groups_;   ///< Weight Paint: vertex groups no stroke may change, by name.
     float edit_assign_weight_ = 1.0f;
     // Cloth Paint (shares the machinery above; mesh/cloth_paint.h holds the ops).
     PaintSettings cpaint_;
     int active_cloth_channel_ = 0;                              ///< ClothChannel, as an index.
     float cloth_paint_value_[4] = {0.1f, 0.02f, 0.1f, 1.0f};    ///< Brush value per channel.
     float cloth_display_max_[4] = {0.5f, 0.1f, 0.2f, 1.0f};     ///< Heatmap red point per channel.
+    float cloth_smooth_strength_ = 0.5f;                        ///< Cloth > Smooth: blend toward the neighbours per pass.
+    int cloth_smooth_iterations_ = 1;                           ///< Cloth > Smooth: passes.
+    float cloth_gradient_low_ = 0.0f;                           ///< Cloth > Gradient: the value at the gradient's start.
+    float cloth_mirror_tolerance_ = 0.01f;                      ///< Cloth > Mirror: how far (m) a mirror partner may be.
+    bool cloth_preview_ = false;                                ///< Garments simulate in the editor outside Play.
     AutoWeightSettings auto_weights_;   ///< Bind to Rig / Auto Weights settings (ui/weights.h).
     std::map<ObjectId, std::string> paint_saved_shader_;   ///< Surface shaders swapped for editor_paint
     // Animation Timeline (ui/timeline.h).
@@ -1695,6 +1880,7 @@ private:
     bool snap_adaptive_ = true;   ///< Move snapping follows the grid's zoom-dependent spacing (Blender); off: Move Increment.
     // Overlays popover (each also needs show_overlays_).
     bool show_glyphs_ = true, show_origins_ = true, show_cursor3d_ = true, show_stats_overlay_ = false;
+    bool show_bones_ = true;   ///< Overlay: rigs' skeletons outside Pose and Rig Edit mode.
     bool outliner_hovered_ = false, properties_hovered_ = false, nav_ball_dragged_ = false, pending_extrude_ = false;
     int sidebar_tab_ = 0, bottom_tab_ = 0, step_countdown_ = 0;
     bool pause_after_start_ = false;
@@ -1744,6 +1930,11 @@ private:
         glm::vec3 scale{1.0f};
     };
     std::unordered_map<int, BonePoseDragStart> bone_drag_starts_;
+    std::vector<PoseUndoStep> pose_undo_steps_;   ///< Pose Mode's undo timeline, oldest first.
+    std::vector<PoseUndoStep> pose_redo_steps_;   ///< Steps undone and not yet overwritten.
+    PoseSnapshot pose_modal_before_;              ///< The state a running bone modal started from.
+    bool pose_modal_pending_ = false;             ///< A bone modal is running and owes an undo step.
+    bool pose_undo_merging_ = false;              ///< The newest step may still absorb a merge.
     toy::editor::rig_pose_edit::PoseSnapshot bone_pose_clipboard_;   ///< Ctrl+C/Ctrl+V in Pose mode.
     BoneClipDocument rig_pose_clip_;   ///< "I"'s target on a toy::rig::Rig -- see rig_pose_insert_keys_()'s doc.
     // Timeline's bone dope sheet over rig_pose_clip_ -- the bone-addressed sibling of the

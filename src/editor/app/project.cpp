@@ -364,12 +364,24 @@ int rename_in_component(Node& c, const std::string& rig_rel, const std::string& 
  * whose Rig matches (rewritten separately, one clip file at a time -- see the caller).
  */
 void walk_object(Node& obj, const std::string& rig_rel, const std::string& from, const std::string& to, int& changed,
-                 std::vector<std::string>& clip_refs, bool ancestor_rig_matches) {
+                 std::vector<std::string>& clip_refs, std::vector<std::string>& mesh_refs, bool ancestor_rig_matches) {
     if (!obj.is_mapping()) return;
     const bool rig_here = ancestor_rig_matches || object_has_matching_rig(obj, rig_rel);
     if (obj.contains("components") && obj.at("components").is_sequence()) {
         for (Node& c : obj["components"].as_seq()) {
             changed += rename_in_component(c, rig_rel, from, to, rig_here);
+            // A skin under the rig: its `bones:` list names bones, and so do the vertex groups
+            // of the mesh file it draws (rewritten separately -- see the caller).
+            if (rig_here && component_type(c) == "SkinnedMeshRenderer") {
+                if (c.contains("bones") && c.at("bones").is_sequence()) {
+                    for (Node& b : c["bones"].as_seq()) {
+                        if (b.is_string() && b.get_value<std::string>() == from) { b = Node(to); ++changed; }
+                    }
+                }
+                if (c.contains("mesh_path") && c.at("mesh_path").is_string()) {
+                    mesh_refs.push_back(c.at("mesh_path").get_value<std::string>());
+                }
+            }
             if (rig_here && component_type(c) == "SkeletalAnimator" && c.contains("states") && c.at("states").is_sequence()) {
                 for (const Node& st : c.at("states").as_seq()) {
                     if (st.contains("clip") && st.at("clip").is_string()) clip_refs.push_back(st.at("clip").get_value<std::string>());
@@ -378,8 +390,35 @@ void walk_object(Node& obj, const std::string& rig_rel, const std::string& from,
         }
     }
     if (obj.contains("children") && obj.at("children").is_sequence()) {
-        for (Node& ch : obj["children"].as_seq()) walk_object(ch, rig_rel, from, to, changed, clip_refs, rig_here);
+        for (Node& ch : obj["children"].as_seq()) walk_object(ch, rig_rel, from, to, changed, clip_refs, mesh_refs, rig_here);
     }
+}
+
+/**
+ * @brief Renames vertex group `from` to `to` in a mesh document's per-vertex `weights:` maps.
+ *
+ * A mesh that already has a group named `to` is left alone: merging two groups is a weight
+ * edit, not a rename.
+ *
+ * @return How many vertices' maps changed.
+ */
+int rename_group_in_mesh(Node& root, const std::string& from, const std::string& to) {
+    if (!root.is_mapping() || !root.contains("weights") || !root.at("weights").is_sequence()) return 0;
+    for (const Node& per_vertex : root.at("weights").as_seq()) {
+        if (per_vertex.is_mapping() && per_vertex.contains(to)) return 0;
+    }
+    int changed = 0;
+    for (Node& per_vertex : root["weights"].as_seq()) {
+        if (!per_vertex.is_mapping() || !per_vertex.contains(from)) continue;
+        Node renamed = Node::mapping();
+        for (const auto& kv : per_vertex.as_map()) {
+            const std::string key = kv.first.get_value<std::string>();
+            renamed[key == from ? to : key] = kv.second;
+        }
+        per_vertex = std::move(renamed);
+        ++changed;
+    }
+    return changed;
 }
 
 /** @brief Every bone track named `from` in a SkeletalClip-shaped YAML document, renamed to `to`. */
@@ -403,9 +442,11 @@ int rename_bone_in_clip(Node& root, const std::string& from, const std::string& 
 
 } // namespace
 
-int Project::rename_rig_bone_everywhere(const std::string& rig_rel_path, const std::string& from, const std::string& to) {
+int Project::rename_rig_bone_everywhere(const std::string& rig_rel_path, const std::string& from, const std::string& to,
+                                        std::vector<fs::path>* renamed_meshes) {
     int files_changed = 0;
     std::set<std::string> clip_refs_rel;   // deduped: several states/rigs can share one clip file
+    std::set<std::string> mesh_files;      // deduped: several skins can draw one mesh file
     std::error_code ec;
     for (auto e = fs::recursive_directory_iterator(assets(), ec); e != fs::recursive_directory_iterator(); e.increment(ec)) {
         if (ec) break;
@@ -429,12 +470,20 @@ int Project::rename_rig_bone_everywhere(const std::string& rig_rel_path, const s
         }
         int changed = 0;
         std::vector<std::string> refs;
+        std::vector<std::string> meshes;
         if (doc.contains("scene") && doc.at("scene").contains("root_objects") && doc.at("scene").at("root_objects").is_sequence()) {
-            for (Node& obj : doc["scene"]["root_objects"].as_seq()) walk_object(obj, rig_rel_path, from, to, changed, refs, false);
+            for (Node& obj : doc["scene"]["root_objects"].as_seq()) walk_object(obj, rig_rel_path, from, to, changed, refs, meshes, false);
         } else if (doc.contains("object")) {
-            walk_object(doc["object"], rig_rel_path, from, to, changed, refs, false);
+            walk_object(doc["object"], rig_rel_path, from, to, changed, refs, meshes, false);
         }
         for (const std::string& r : refs) clip_refs_rel.insert(resolve_clip_ref(e->path(), r).string());
+        // A mesh key resolves beside the declaring document first, then against the project.
+        for (const std::string& key : meshes) {
+            const fs::path local = e->path().parent_path() / "meshes" / (key + ".yaml");
+            const fs::path shared = assets() / "meshes" / (key + ".yaml");
+            if (coopa::yaml::document_exists(local)) mesh_files.insert(local.string());
+            else if (coopa::yaml::document_exists(shared)) mesh_files.insert(shared.string());
+        }
         if (changed > 0) {
             try {
                 coopa::yaml::save_document(e->path(), doc);
@@ -457,8 +506,27 @@ int Project::rename_rig_bone_everywhere(const std::string& rig_rel_path, const s
             // Same: an unparsable or unwritable clip is left alone.
         }
     }
+    for (const std::string& mesh_path_str : mesh_files) {
+        const fs::path mesh_path(mesh_path_str);
+        if (rename_mesh_vertex_group(mesh_path, from, to)) {
+            ++files_changed;
+            if (renamed_meshes) renamed_meshes->push_back(mesh_path);
+        }
+    }
     refresh();
     return files_changed;
+}
+
+bool Project::rename_mesh_vertex_group(const fs::path& mesh_path, const std::string& from, const std::string& to) {
+    try {
+        if (!coopa::yaml::document_exists(mesh_path)) return false;
+        Node mesh_doc = coopa::yaml::load_document(mesh_path);
+        if (rename_group_in_mesh(mesh_doc, from, to) == 0) return false;
+        coopa::yaml::save_document(mesh_path, mesh_doc);
+        return true;
+    } catch (...) {
+        return false;   // an unparsable or unwritable mesh is left alone
+    }
 }
 
 std::vector<std::string> Project::repoint_clip_refs(const std::vector<std::string>& docs,

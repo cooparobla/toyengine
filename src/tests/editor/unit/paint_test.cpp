@@ -103,4 +103,37 @@ COOPA_TEST(vertex_and_weight_paint_dabs) {
     expect(g.groups.size() == 1 && g.groups[0] == "Body" && g.weight(centre, 0) > 0.0f, "removing a group renumbers the rest");
 }
 
+/** @brief A locked group is neither painted nor rescaled by Auto Normalize. */
+COOPA_TEST(a_locked_group_is_left_alone_by_strokes_and_auto_normalize) {
+    EditMesh g = make_grid(8, 8, 2.0f);
+    SculptCache cache;
+    cache.build(g);
+    VertexGrid grid;
+    grid.build(g, 0.5f);
+    const uint32_t a = g.group_index("a"), b = g.group_index("b"), c = g.group_index("c");
+    const uint32_t centre = 4 * 9 + 4;
+    g.sync_vertex_data();
+    g.weights.resize(g.positions.size());
+    g.set_weight(centre, a, 0.5f);
+    g.set_weight(centre, b, 0.5f);
+
+    PaintSettings s;
+    s.weight = 0.4f;
+    s.auto_normalize = true;
+    s.front_faces_only = false;
+    s.locked_groups = {a};
+    PaintDab d;
+    d.center = glm::vec3(0.0f);
+    d.radius = 0.05f;
+    std::vector<uint32_t> changed;
+
+    weight_paint_dab(g, cache, grid, s, a, d, changed);
+    expect(changed.empty() && std::abs(g.weight(centre, a) - 0.5f) < 1e-6f, "a stroke into a locked group changes nothing");
+
+    weight_paint_dab(g, cache, grid, s, c, d, changed);
+    coopa::test::expect_near(g.weight(centre, c), 0.4f, 1e-4f, "the painted group takes the brush weight");
+    coopa::test::expect_near(g.weight(centre, a), 0.5f, 1e-6f, "the locked group keeps its weight");
+    coopa::test::expect_near(g.weight(centre, b), 0.1f, 1e-4f, "the unlocked group gives up the room, so the vertex still sums to 1");
+}
+
 } // namespace toy::editor::testing

@@ -149,7 +149,7 @@ public:
     imm::Box row_menu_box(size_t i) const { return i < row_menu_boxes_.size() ? row_menu_boxes_[i] : imm::Box{}; }
     /** @brief The project whose "..." menu was drawn last frame (-1: none). */
     int menu_shown_for() const { return menu_shown_for_; }
-    /** @brief The modal drawn last frame ("" if none): "New Project", "Add Project", "Remove Project". */
+    /** @brief The modal drawn last frame ("" if none): "New Project", "Add Project", "Copy Project", "Remove Project". */
     const std::string& modal_shown() const { return modal_shown_; }
     const std::string& status() const { return status_; }
     const editor::LogView& log_view() const { return log_view_; }
@@ -265,6 +265,38 @@ public:
         std::vector<std::string> args{mode, p.root.string()};
         if (!engine_path.empty()) args.push_back(engine_path);
         run_toyhub("Engine " + mode + ": " + p.name, args);
+    }
+
+    /**
+     * @brief The "Copy as New Project..." options: a project made from a copy of another, renamed
+     *        throughout, with its own git repository and its own engine branch (toyhub copy).
+     */
+    struct CopyForm {
+        HubProject source;        ///< The project being copied
+        std::string name;         ///< The new folder (= project) name, snake_case
+        std::string location;     ///< Its parent folder: the source's, by default
+        std::string branch;       ///< Worktree / own source: the new engine branch, empty = the new name
+        bool commit = true;       ///< Make the copy's first commit
+        fs::path target() const { return fs::path(location) / editor::snake_case(name); }
+    };
+    CopyForm& copy_form() { return copy_; }
+
+    /** @brief Opens the "Copy Project" options for `p`, named `<name>_copy` beside it. */
+    void open_copy_dialog(const HubProject& p) {
+        copy_ = CopyForm{};
+        copy_.source = p;
+        copy_.name = p.name + "_copy";
+        copy_.location = p.root.parent_path().string();
+        pending_modal_ = "Copy Project";
+    }
+
+    /** @brief Runs `toyhub copy` with the copy form's options, selecting the new project after. */
+    void submit_copy_form() {
+        const fs::path dir = copy_.target();
+        std::vector<std::string> args{"copy", copy_.source.root.string(), dir.string()};
+        if (!copy_.branch.empty()) { args.push_back("--branch"); args.push_back(copy_.branch); }
+        if (copy_.commit) args.push_back("--commit");
+        run_toyhub("Copy " + copy_.source.name + " to " + dir.filename().string(), args, [this, dir] { select_(dir); });
     }
 
     /** @brief The "Remove Project..." confirmation for `p`. */
@@ -483,6 +515,7 @@ private:
             if (ctx.menu_item("Open in Editor", "", nullptr, idle, imm::Icon::Play)) open_project(p);
             if (ctx.menu_item("Reveal in Finder", "", nullptr, true, imm::Icon::Folder)) reveal_in_file_browser(p.root);
             if (ctx.menu_item("Rebuild (clean)", "", nullptr, idle, imm::Icon::Tool)) rebuild_project(p);
+            if (ctx.menu_item("Copy as New Project...", "", nullptr, idle, imm::Icon::Package)) open_copy_dialog(p);
             ctx.menu_separator();
             // The same three engine modes the New / Add dialog offers, for a project that exists.
             // Each is one toyhub command, which dismantles the mode the project is in now first;
@@ -503,8 +536,14 @@ private:
             if (p.mode() != "own" && ctx.menu_item("Engine: its own copy in engine/", "", nullptr, idle, imm::Icon::Package)) {
                 set_engine_mode(p, "own");
             }
-            if (p.mode() == "own" && ctx.menu_item("Engine: move its copy to this checkout's HEAD", "", nullptr, idle, imm::Icon::Restart)) {
-                run_toyhub("Re-pin " + p.name, {"upgrade", dir});
+            // toyhub upgrade: fast-forwards a shared checkout, merges main into an engine branch,
+            // or moves a branchless clone to its branch's tip -- a conflict changes nothing.
+            const std::string update_label = p.linked() ? "Engine: fast-forward the shared checkout"
+                                             : p.mode() == "worktree" || (p.mode() == "own" && !p.engine_branch.empty())
+                                                 ? "Engine: merge main into its branch"
+                                                 : "Engine: move to its branch's latest";
+            if (ctx.menu_item(update_label, "", nullptr, idle, imm::Icon::Restart)) {
+                run_toyhub("Update engine: " + p.name, {"upgrade", dir});
             }
             ctx.menu_separator();
             if (ctx.menu_item("Remove Project...", "", nullptr, idle, imm::Icon::Trash)) open_remove_dialog(p);
@@ -609,6 +648,11 @@ private:
             draw_project_form_(ctx, title);
             ctx.end_modal();
         }
+        if (ctx.begin_modal("Copy Project", {600, 0})) {
+            modal_shown_ = "Copy Project";
+            draw_copy_form_(ctx);
+            ctx.end_modal();
+        }
         if (ctx.begin_modal("Remove Project", {520, 0})) {
             modal_shown_ = "Remove Project";
             ctx.paragraph("Remove \"" + remove_target_.name + "\"?");
@@ -644,6 +688,45 @@ private:
             if (ctx.button("Cancel", 90) || escape_(ctx)) ctx.close_modal();
             ctx.end_modal();
         }
+    }
+
+    void draw_copy_form_(imm::Context& ctx) {
+        CopyForm& f = copy_;
+        const HubProject& src = f.source;
+        ctx.paragraph("A new project from a copy of " + src.name + ". Its name is rewritten everywhere it appears -- file "
+                      "contents and paths, as " + src.name + " / upper / capitalised -- and it gets a git repository of its own "
+                      "with none of " + src.name + "'s history and no remote. Build output and the engine are not copied.");
+        if (ctx.input_text("Name", &f.name)) f.name = editor::snake_case(f.name);
+        ctx.input_text("Location", &f.location);
+        if (ctx.button("Browse...", 100)) {
+            ctx.close_modal();
+            file_dialog_.open(ctx, FileDialog::Mode::PickFolder, "Choose Location", fs::path(f.location), {},
+                              [this](const fs::path& p) { copy_.location = p.string(); pending_modal_ = "Copy Project"; });
+            reopen_after_picker_ = "Copy Project";
+        }
+        ctx.spacing(6);
+        if (src.linked()) {
+            ctx.paragraph("Engine: links the same checkout as " + src.name + " (" + src.engine_link + ").", &ctx.style.text_dim);
+        } else if (src.own_engine()) {
+            ctx.input_text("Engine branch", &f.branch);
+            ctx.paragraph("Engine: a new " + src.mode() + " on its own branch (empty: the new name), started where " + src.name +
+                          "'s engine is now. Uncommitted engine changes do not come along.", &ctx.style.text_dim);
+        }
+        ctx.property_bool("Make the first commit", &f.commit);
+        ctx.spacing(6);
+        std::error_code ec;
+        const fs::path t = f.target();
+        const bool exists = !f.name.empty() && fs::exists(t, ec) && !fs::is_empty(t, ec);
+        const bool same = editor::snake_case(f.name) == src.name;
+        if (exists) ctx.label("Exists and is not empty: " + t.string(), &ctx.style.warning);
+        if (same) ctx.label("The copy needs a name of its own.", &ctx.style.warning);
+        const bool ok = !f.name.empty() && !f.location.empty() && !exists && !same;
+        if (ctx.button("Copy", 100, ok && !task_.running())) {
+            ctx.close_modal();
+            submit_copy_form();
+        }
+        ctx.same_line();
+        if (ctx.button("Cancel", 100) || escape_(ctx)) ctx.close_modal();
     }
 
     void draw_project_form_(imm::Context& ctx, const char* title) {
@@ -775,6 +858,7 @@ private:
     int selected_ = -1;
     std::string search_;
     ProjectForm form_;
+    CopyForm copy_;
     HubProject remove_target_;
     std::string pending_modal_, reopen_after_picker_;
     std::vector<imm::Box> row_open_boxes_, row_menu_boxes_;

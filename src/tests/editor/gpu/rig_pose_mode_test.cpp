@@ -61,6 +61,7 @@ COOPA_TEST(pose_mode_opens_on_a_coopa_rig_character) {
     coopa::test::require(pelvis >= 0, "the rig has a 'pelvis' bone");
 
     doc.select(id);
+    expect(app.pose_mode_target() == id, "the mode menu's Pose Mode row is offered for a Rig with no Animator");
     expect(app.set_interaction_mode(InteractionMode::Pose),
            "Pose Mode opens on a toy::rig::Rig object directly -- no Animator needed above it");
     expect(app.interaction_mode() == InteractionMode::Pose, "...and reports Pose Mode");
@@ -243,6 +244,53 @@ COOPA_TEST(insert_key_writes_the_bones_pose_into_the_open_states_clip) {
     bool rt_found = false;
     for (const auto& t : rt.bones) if (t.bone == "chest") rt_found = !t.location.keys().empty();
     expect(rt_found, "...and the runtime's own skeletal clip parser reads the same key");
+    app.set_interaction_mode(InteractionMode::Object);
+}
+
+/** @brief A posed bone is one Ctrl+Z away from where it was, and Ctrl+Shift+Z puts it back. */
+COOPA_TEST(ctrl_z_takes_back_a_bone_pose_and_redo_restores_it) {
+    using coopa::input::Key;
+    EditorSession session;
+    auto& engine = session.engine;
+    auto& app = session.app;
+    auto& doc = app.document();
+    auto& in = session.in;
+
+    Node mannequin = doc.make_object("mannequin");
+    mannequin["prefab"] = Node(std::string("objects/characters/mannequin"));
+    const ObjectId id = doc.add_object(mannequin);
+    app.sync().rebuild(engine, doc);
+    tick(engine, 4);
+    toy::rig::Rig* rig = mannequin_rig(app, id);
+    coopa::test::require(rig != nullptr && rig->is_loaded(), "the mannequin's rig is loaded");
+    const int arm = rig->find_bone("upper_arm_l");
+    coopa::test::require(arm >= 0, "the rig has upper_arm_l");
+
+    doc.select(id);
+    coopa::test::require(app.set_interaction_mode(InteractionMode::Pose), "Pose Mode opens");
+    in.move(glm::vec2(app.viewport_box().center()));
+    app.select_pose_bones({arm});
+    const glm::quat rest = rig->pose(static_cast<std::size_t>(arm)).rotation;
+    expect(app.pose_undo_depth() == 0, "nothing to undo before the first edit");
+
+    in.key(Key::R);
+    in.key(Key::X);
+    in.key(Key::Num4);
+    in.key(Key::Num5);
+    in.key(Key::Enter);
+    tick(engine, 2);
+    rig = mannequin_rig(app, id);
+    const glm::quat posed = rig->pose(static_cast<std::size_t>(arm)).rotation;
+    coopa::test::require(std::abs(glm::dot(posed, rest)) < 0.999f, "R X 45 Enter rotated the bone");
+    expect(app.pose_undo_depth() == 1, "the rotate is one undo step");
+
+    app.undo();
+    tick(engine, 1);
+    expect(std::abs(glm::dot(rig->pose(static_cast<std::size_t>(arm)).rotation, rest)) > 0.99999f, "Ctrl+Z puts the bone back");
+    expect(doc.find(id) != nullptr, "...and does not undo the SCENE (the character is still there)");
+    app.redo();
+    tick(engine, 1);
+    expect(std::abs(glm::dot(rig->pose(static_cast<std::size_t>(arm)).rotation, posed)) > 0.99999f, "redo restores the pose");
     app.set_interaction_mode(InteractionMode::Object);
 }
 

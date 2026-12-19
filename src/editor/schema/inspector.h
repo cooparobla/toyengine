@@ -41,6 +41,9 @@ struct InspectorEnv {
     std::function<std::string(ObjectId)> object_name;
     /// Names a ChildRef field may pick (the edited object's descendants, then other objects).
     std::function<std::vector<std::string>()> object_names;
+    /// Bone names a BoneRef field may pick: the bones of the rig at or above the inspected object,
+    /// in rig order. Empty (or unset) when no rig resolves; the field is then a text box.
+    std::function<std::vector<std::string>()> bone_names;
     /// Called after each field is drawn, with its key and its label's box: the Components tab
     /// marks a prefab instance's overridden fields there and gives them a right-click menu.
     std::function<void(imm::Context&, const std::string& key, const imm::Box& label)> after_field;

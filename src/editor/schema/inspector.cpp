@@ -427,6 +427,79 @@ EditResult draw_field(imm::Context& ctx, const FieldDesc& f, Node& block, const 
             r.key = f.key; r.changed = ch; r.finished = ch;
             break;
         }
+        case FieldKind::BoneList: {
+            // One bone dropdown per slot. The value is `[a, b, c]`, or FootIK's mapping form
+            // `{thigh: a, ...}`, whose keys are the slot names in lower case.
+            const std::vector<std::string> bones = env.bone_names ? env.bone_names() : std::vector<std::string>{};
+            const Node& src = present ? block.at(f.key) : f.def_node;
+            const bool as_map = src.is_mapping();
+            std::vector<std::string> values(f.options.size());
+            std::vector<std::string> map_keys(f.options.size());
+            for (size_t i = 0; i < f.options.size(); ++i) {
+                map_keys[i] = f.options[i];
+                std::transform(map_keys[i].begin(), map_keys[i].end(), map_keys[i].begin(), ::tolower);
+                if (as_map) values[i] = get_string(src, map_keys[i]);
+                else if (src.is_sequence() && i < src.size() && src[i].is_string()) values[i] = src[i].get_value<std::string>();
+            }
+            bool ch = false;
+            for (size_t i = 0; i < f.options.size(); ++i) {
+                const std::string row = f.display() + " " + f.options[i];
+                if (bones.empty()) {
+                    if (ctx.input_text(row, &values[i])) ch = true;
+                } else {
+                    std::vector<std::string> names{""};
+                    names.insert(names.end(), bones.begin(), bones.end());
+                    int idx = -1;
+                    for (size_t n = 0; n < names.size(); ++n) if (names[n] == values[i]) idx = static_cast<int>(n);
+                    if (idx < 0) { names.push_back(values[i]); idx = static_cast<int>(names.size()) - 1; }
+                    std::vector<std::string> shown = names;
+                    shown[0] = "(none)";
+                    if (!values[i].empty() && std::find(bones.begin(), bones.end(), values[i]) == bones.end()) shown.back() = values[i] + "  (not in rig)";
+                    if (ctx.combo(row, &idx, shown)) { values[i] = names[static_cast<size_t>(idx)]; ch = true; }
+                }
+                if (!f.tooltip.empty()) ctx.tooltip(row + "\n" + f.tooltip);
+            }
+            if (ch) {
+                if (as_map) {
+                    Node edited = src;
+                    for (size_t i = 0; i < values.size(); ++i) edited[map_keys[i]] = Node(values[i]);
+                    block[f.key] = edited;
+                } else {
+                    Node seq = Node::sequence();
+                    for (const std::string& v : values) seq.as_seq().push_back(Node(v));
+                    block[f.key] = seq;
+                }
+            }
+            r.key = f.key; r.changed = ch; r.finished = ch;
+            break;
+        }
+        case FieldKind::BoneRef: {
+            std::string cur = present ? get_string(block, f.key) : f.default_string;
+            const std::vector<std::string> bones = env.bone_names ? env.bone_names() : std::vector<std::string>{};
+            bool ch = false;
+            if (bones.empty()) {
+                // No rig resolves from here: the name is typed, as any string is.
+                ch = ctx.input_text(label, &cur);
+            } else {
+                std::vector<std::string> values{""};
+                values.insert(values.end(), bones.begin(), bones.end());
+                int idx = -1;
+                for (size_t i = 0; i < values.size(); ++i) if (values[i] == cur) idx = static_cast<int>(i);
+                // A name the rig does not have stays visible, so a stale reference can be seen and fixed.
+                if (idx < 0) { values.push_back(cur); idx = static_cast<int>(values.size()) - 1; }
+                std::vector<std::string> shown = values;
+                shown[0] = "(none)";
+                if (!cur.empty() && std::find(bones.begin(), bones.end(), cur) == bones.end()) shown.back() = cur + "  (not in rig)";
+                ch = ctx.combo(label, &idx, shown);
+                if (ch) cur = values[static_cast<size_t>(idx)];
+            }
+            if (ch) {
+                if (cur.empty()) erase_key(block, f.key);
+                else block[f.key] = Node(cur);
+            }
+            r.key = f.key; r.changed = ch; r.finished = ch;
+            break;
+        }
         case FieldKind::ChildRef: {
             const std::string cur = present ? get_string(block, f.key) : f.default_string;
             std::vector<std::string> values{""};
@@ -593,7 +666,7 @@ EditResult draw_field(imm::Context& ctx, const FieldDesc& f, Node& block, const 
             break;
         }
     }
-    if (!f.tooltip.empty() && f.kind != FieldKind::Padding && f.kind != FieldKind::StringList) ctx.tooltip(f.display() + "\n" + f.tooltip);
+    if (!f.tooltip.empty() && f.kind != FieldKind::Padding && f.kind != FieldKind::StringList && f.kind != FieldKind::BoneList) ctx.tooltip(f.display() + "\n" + f.tooltip);
     return r;
 }
 

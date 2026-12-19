@@ -310,6 +310,11 @@ void MeshToolsPanel::record_mesh_op_(LastOp op) {
 bool MeshToolsPanel::last_op_valid_() const {
     switch (app_.last_op_.kind) {
         case LastOp::Kind::None: return false;
+        case LastOp::Kind::AddCharacter:
+            // The size panel belongs to Object Mode: in the skeleton's Edit Mode or a paint mode
+            // it would rebuild the mesh and rig out from under the edit.
+            return app_.interaction_mode() == InteractionMode::Object && app_.doc_.find(app_.last_op_.object) &&
+                   app_.doc_.undo_revision() == app_.last_op_.doc_revision_after;
         case LastOp::Kind::AddObjectPrimitive:
             return !app_.mesh_edit_view_() && app_.doc_.find(app_.last_op_.object) && app_.doc_.undo_revision() == app_.last_op_.doc_revision_after;
         default: return app_.mesh_edit_view_() && app_.mesh_.geometry_revision == app_.last_op_.revision_after;
@@ -354,6 +359,7 @@ void MeshToolsPanel::add_mesh_primitive_(const std::string& kind) {
 void MeshToolsPanel::rerun_last_op_() {
     LastOp& op = app_.last_op_;
     if (op.kind == LastOp::Kind::AddObjectPrimitive) { rerun_object_primitive_(); return; }
+    if (op.kind == LastOp::Kind::AddCharacter) { rerun_character_(); return; }
     app_.mesh_.do_undo();   // back to op.base (the op was one undo step)
     app_.mesh_.mesh = op.base;
     const MeshSelection base_sel = op.base_sel;
@@ -384,32 +390,40 @@ void MeshToolsPanel::rerun_last_op_() {
 
 void MeshToolsPanel::rerun_object_primitive_() {
     LastOp& op = app_.last_op_;
-    const PrimitiveParams& p = op.prim;
-    std::string key = p.kind;
-    std::transform(key.begin(), key.end(), key.begin(), ::tolower);
-    for (char& c : key) if (c == ' ') c = '_';
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), "_s%g_r%g_d%g_x%d_y%d_seg%d_ring%d%s", p.size, p.radius, p.depth, p.x_subdivisions,
-                  p.y_subdivisions, p.segments, p.rings, p.caps ? "" : "_open");
-    if (!(p == PrimitiveParams::defaults(p.kind))) key += buf;
-    for (char& c : key) if (c == '.') c = 'p';
-    const fs::path mesh_path = app_.project_.assets() / "meshes" / (key + ".yaml");
+    const Node* obj = app_.doc_.find(op.object);
+    if (!obj) return;
+    // The object's mesh file is its own (create_primitive), so the adjusted shape replaces it.
+    const std::string key = app_.object_mesh_key_(*obj);
+    if (key.empty()) return;
     try {
-        if (!coopa::yaml::document_exists(mesh_path)) {
-            coopa::yaml::save_document(mesh_path, mesh_to_node(make_primitive(p)));
-            app_.project_.refresh();
-        }
+        coopa::yaml::save_document(app_.resolve_mesh_key_(key), mesh_to_node(make_primitive(op.prim)));
     } catch (const std::exception& e) {
         app_.log_error(std::string("Could not write mesh: ") + e.what());
         return;
     }
-    const int mr = app_.doc_.find_component(op.object, "MeshRenderer");
-    if (mr < 0) return;
-    Node comp = app_.doc_.find(op.object)->at("components").as_seq()[static_cast<size_t>(mr)];
-    comp["mesh_path"] = Node(key);
-    app_.apply_(app_.doc_.set_component(op.object, mr, comp, "Adjust " + p.kind, "lastop"));
     app_.mesh_cache_.clear();
-    op.doc_revision_after = app_.doc_.undo_revision();
+    app_.mesh_resolve_cache_.clear();
+    app_.engine_.assets().reload_changed();
+    app_.queue_rebuild_();
+}
+
+void MeshToolsPanel::rerun_character_() {
+    LastOp& op = app_.last_op_;
+    if (op.character_mesh.empty() || op.character_rig.empty()) return;
+    const CharacterBase base = build_character_base(op.character);
+    try {
+        coopa::yaml::save_document(op.character_mesh, mesh_to_node(base.mesh));
+        RigModel rig = base.rig;
+        rig.name = op.character_rig.stem().string();
+        coopa::yaml::save_document(op.character_rig, rig.to_node());
+    } catch (const std::exception& e) {
+        app_.log_error(std::string("Could not write the character: ") + e.what());
+        return;
+    }
+    app_.mesh_cache_.clear();
+    app_.mesh_resolve_cache_.clear();
+    app_.engine_.assets().reload_changed();
+    app_.queue_rebuild_();
 }
 
 void MeshToolsPanel::draw_last_op_panel_(imm::Context& ctx, const imm::Box& view) {
@@ -418,12 +432,14 @@ void MeshToolsPanel::draw_last_op_panel_(imm::Context& ctx, const imm::Box& view
     LastOp& op = app_.last_op_;
     const char* title = op.kind == LastOp::Kind::LoopCut ? "Loop Cut and Slide"
                       : op.kind == LastOp::Kind::Subdivide ? "Subdivide"
-                      : op.kind == LastOp::Kind::CatmullClark ? "Subdivide Smooth" : "Add Mesh";
+                      : op.kind == LastOp::Kind::CatmullClark ? "Subdivide Smooth"
+                      : op.kind == LastOp::Kind::AddCharacter ? "Add Character" : "Add Mesh";
     int rows = 1;
     if (app_.last_op_open_) {
         switch (op.kind) {
             case LastOp::Kind::LoopCut: rows += op.cuts == 1 ? 2 : 1; break;
             case LastOp::Kind::Subdivide: case LastOp::Kind::CatmullClark: rows += 1; break;
+            case LastOp::Kind::AddCharacter: rows += 3; break;
             default: {
                 const std::string& k = op.prim.kind;
                 rows += k == "Grid" ? 3 : k == "Cylinder" ? 4 : k == "Sphere" ? 3 : 1;
@@ -454,6 +470,11 @@ void MeshToolsPanel::draw_last_op_panel_(imm::Context& ctx, const imm::Box& view
                 break;
             case LastOp::Kind::Subdivide: drag_i("Number of Cuts", &op.cuts, 1, 32); break;
             case LastOp::Kind::CatmullClark: drag_i("Levels", &op.levels, 1, 4); break;
+            case LastOp::Kind::AddCharacter:
+                drag_f("Height", &op.character.height, 0.1f, 100.0f, 0.01f);
+                drag_f("Width", &op.character.width, 0.3f, 3.0f, 0.01f);
+                drag_f("Depth", &op.character.depth, 0.3f, 3.0f, 0.01f);
+                break;
             default: {
                 PrimitiveParams& p = op.prim;
                 if (p.kind == "Grid") {

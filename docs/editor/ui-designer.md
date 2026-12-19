@@ -323,4 +323,4 @@ Sources: `editor/app/ui/ui_canvas.cpp`,
 `editor/app/ui/theme_editor.cpp`, `editor/app/ui/assets.cpp`, `editor/app/ui/properties.cpp`,
 `src/editor/app/ui/layout.inl`, `src/editor/app/editor_app.h`
 
-Previous: [Animation](animation.md) | Next: [Project settings](project-settings.md)
+Previous: [Characters](characters.md) | Next: [Project settings](project-settings.md)

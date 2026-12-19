@@ -1,6 +1,7 @@
 #include "editor/mesh/paint.h"
 
 #include "editor/mesh/mesh_mirror.h"
+#include "editor/rig/bone_names.h"
 
 #include <cctype>
 #include <map>
@@ -139,9 +140,23 @@ void normalize_vertex_weights(EditMesh& m, uint32_t v, uint32_t locked) {
                        m.weights[v].end());
 }
 
+void normalize_vertex_weights(EditMesh& m, uint32_t v, uint32_t keep, const std::vector<uint32_t>& locked) {
+    if (v >= m.weights.size()) return;
+    auto fixed = [&](uint32_t g) { return g == keep || std::find(locked.begin(), locked.end(), g) != locked.end(); };
+    float held = 0.0f, others = 0.0f;
+    for (const auto& w : m.weights[v]) (fixed(w.group) ? held : others) += w.weight;
+    if (others <= 1e-6f) return;
+    const float scale = std::max(0.0f, 1.0f - held) / others;
+    for (auto& w : m.weights[v]) if (!fixed(w.group)) w.weight *= scale;
+    m.weights[v].erase(std::remove_if(m.weights[v].begin(), m.weights[v].end(),
+                                      [&](const VertexWeight& w) { return w.weight <= 1e-6f && !fixed(w.group); }),
+                       m.weights[v].end());
+}
+
 void weight_paint_dab(EditMesh& m, const SculptCache& cache, const VertexGrid& grid, const PaintSettings& s,
                              uint32_t group, const PaintDab& d, std::vector<uint32_t>& changed) {
     if (group >= m.groups.size()) return;
+    if (std::find(s.locked_groups.begin(), s.locked_groups.end(), group) != s.locked_groups.end()) return;
     m.sync_vertex_data();
     if (m.weights.size() < m.positions.size()) m.weights.resize(m.positions.size());
     std::vector<uint32_t> verts;
@@ -183,7 +198,7 @@ void weight_paint_dab(EditMesh& m, const SculptCache& cache, const VertexGrid& g
     }
     for (size_t i = 0; i < verts.size(); ++i) {
         m.set_weight(verts[i], group, next[i]);
-        if (s.auto_normalize) normalize_vertex_weights(m, verts[i], group);
+        if (s.auto_normalize) normalize_vertex_weights(m, verts[i], group, s.locked_groups);
         changed.push_back(verts[i]);
     }
 }
@@ -303,49 +318,8 @@ void smooth_weights(EditMesh& m, const SculptCache& cache, std::optional<uint32_
     }
 }
 
-namespace {
-
-/** @brief The side marker `token` names, if any: 'l', 'r' or 0. */
-char side_of_token(const std::string& token) {
-    std::string lower;
-    for (char ch : token) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    if (lower == "l" || lower == "left") return 'l';
-    if (lower == "r" || lower == "right") return 'r';
-    return 0;
-}
-
-/** @brief `token` with its side swapped, keeping its capitalisation. */
-std::string flip_token(const std::string& token) {
-    const char side = side_of_token(token);
-    if (!side) return token;
-    const bool upper = std::isupper(static_cast<unsigned char>(token[0])) != 0;
-    const bool word = token.size() > 1;
-    std::string out = (side == 'l') ? (word ? "right" : "r") : (word ? "left" : "l");
-    if (upper) {
-        if (word && token.size() > 1 && std::isupper(static_cast<unsigned char>(token[1]))) {
-            for (char& ch : out) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-        } else {
-            out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
-        }
-    }
-    return out;
-}
-
-} // namespace
-
 std::string flipped_group_name(const std::string& name) {
-    static const std::string separators = "._- ";
-    const size_t last = name.find_last_of(separators);
-    if (last != std::string::npos && last + 1 < name.size()) {
-        const std::string token = name.substr(last + 1);
-        if (side_of_token(token)) return name.substr(0, last + 1) + flip_token(token);
-    }
-    const size_t first = name.find_first_of(separators);
-    if (first != std::string::npos && first > 0) {
-        const std::string token = name.substr(0, first);
-        if (side_of_token(token)) return flip_token(token) + name.substr(first);
-    }
-    return {};
+    return mirrored_bone_name(name).value_or(std::string());
 }
 
 void mirror_weights(EditMesh& m, int axis, bool flip_group_names) {

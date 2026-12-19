@@ -256,12 +256,14 @@ level reads the same vertices, so a distant groom genuinely thins. That is the t
 
 ## Limits
 
-- **On a skinned scalp, only a SIMULATED groom follows the deforming surface.** Its guide roots
+- **On a skinned scalp, only a SIMULATED groom follows the surface as it deforms.** Its guide roots
   are recomputed each frame as the same barycentric point on the same triangle, wherever skinning
   has put that triangle's corners — a few dozen interpolations, because every other strand follows
-  the guides anyway. A *static* groom on a skinned scalp rides the object's transform instead, so
-  it follows a head that moves but not a face that deforms; making that exact needs the hair mesh
-  skinned alongside, which is the GPU deform path.
+  the guides anyway. A *static* groom on a skinned scalp is carried by the ONE bone that holds most of
+  the scalp its roots grew on (`HairSystem::follow_skinned_scalp_()` puts that bone's skinning
+  matrix on the strand object), so hair on a head follows the head bone exactly; where a scalp
+  spans several bones it follows the strongest and drifts from the rest. Making that exact needs
+  the hair mesh skinned alongside, which is the GPU deform path.
 - Hair on a rigid part parented to an animated bone — which is what most character heads are —
   needs none of that: the groom rides its owner's transform.
 - **The scalp's triangles are parsed by this system, not by the asset manager.** `AssetManager`
@@ -276,4 +278,5 @@ level reads the same vertices, so a distant groom genuinely thins. That is the t
 - **A mask thins by rejection**, so masking reduces the strand count rather than redistributing it.
   That is what keeps the distribution even instead of biasing toward the mask's bright edges.
 - **No groom brush.** Density, length and direction are parameters, a painted mask and guide
-  curves — there is no stroke-by-stroke combing tool.
+  curves — there is no stroke-by-stroke combing tool. The editor's Hair inspector mirrors the
+  guides across X and lengthens or shortens them all at once.

@@ -253,10 +253,32 @@ Pointer over the viewport. Moving the view and the display keys still work. See
 | **Shift** + drag | Blur |
 | **F** / **Shift+F** | Resize the brush / change its strength |
 | **S** | Pick up the colour or weight under the pointer |
+| **Ctrl+Shift+click** a bone | Paint that bone's weights (Weight Paint) |
 | **X** | Swap the two colours (Vertex Paint) |
 | **Shift+K** | Fill the whole mesh |
 | Right-click | Mode menu |
 | **Tab** | Back to Object Mode |
+
+## Skeleton editing and Pose Mode
+
+Pointer over the viewport, with a character selected. See
+[Build or change a skeleton](characters.md#build-or-change-a-skeleton) and
+[Animate the character](characters.md#animate-the-character).
+
+| Input | Action |
+|---|---|
+| **Tab** | Edit the selected character's skeleton, then its mesh, then back to Object Mode |
+| **Shift+A** | Add a bone at the 3D cursor (skeleton) |
+| **E** / **Shift+E** | Extrude a bone / a mirrored pair (skeleton) |
+| **G**, **R**, **S** | Move, rotate, scale the selected bone ends or posed bones |
+| **Ctrl+R** | Roll a bone around its length (skeleton) |
+| **Ctrl+P** / **Alt+P** | Parent to the active bone / clear the parent (skeleton) |
+| **X** | Delete the selected bones (skeleton) |
+| **W** | Armature menu (skeleton) or Pose menu (Pose Mode) |
+| **I** | Key the selected bones (Pose Mode) |
+| **Alt+G**, **Alt+R**, **Alt+S** | Clear the selected bones' pose (Pose Mode) |
+| **Ctrl+C** / **Ctrl+V** | Copy / paste a pose (Pose Mode) |
+| **Ctrl+M** | Mirror the pose onto the other side (Pose Mode) |
 
 ## Timeline
 

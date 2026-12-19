@@ -35,6 +35,8 @@ enum class FieldKind {
     Padding,    ///< `{left, right, top, bottom}`.
     StringList, ///< A sequence of strings (ComboBox items, TabView tabs).
     ChildRef,   ///< The NAME of another object (usually a descendant): a dropdown of names.
+    BoneRef,    ///< The NAME of a bone in the rig the object belongs to: a dropdown of its bones.
+    BoneList,   ///< A fixed run of bone names (`[thigh, shin, foot]`): one bone dropdown per slot.
     ItemList,   ///< A sequence of small maps described by `item_fields` (MenuList buttons).
     Texture,    ///< An AssetRef into textures/, shown as a thumbnail you can drop a file onto.
     Curve,      ///< `[[x, y], ...]` in the unit square: a value over time, distance or life.
@@ -155,6 +157,16 @@ FieldDesc f_color4(std::string k, glm::vec4 def, bool in_default = false);
 FieldDesc f_padding(std::string k, bool in_default = false);
 FieldDesc f_strings(std::string k, std::vector<std::string> def = {}, bool in_default = false);
 FieldDesc f_child(std::string k, std::string def = "", bool in_default = false);
+/**
+ * @brief A fixed-length sequence of bone names, drawn as one bone dropdown per slot.
+ * @param k         The key holding the sequence.
+ * @param slots     What each position means, in order ("Thigh", "Shin", "Foot"): the row labels.
+ * @param def       The default bone per slot.
+ * @param in_default Whether a new component writes the default.
+ */
+FieldDesc f_bones(std::string k, std::vector<std::string> slots, std::vector<std::string> def = {}, bool in_default = false);
+/** @brief A bone name, picked from the bones of the rig at or above the inspected object. */
+FieldDesc f_bone(std::string k, std::string def = "", bool in_default = false);
 /** @brief A list of items, each a map of `item` fields; `def` is the starting list. */
 FieldDesc f_items(std::string k, std::vector<FieldDesc> item, Node def = Node::sequence(), bool in_default = false);
 FieldDesc with_tip(FieldDesc f, std::string tip);

@@ -71,4 +71,49 @@ COOPA_TEST(bone_parented_parts_ride_their_bones_in_edit_mode) {
     expect(hi > 1.0f, "...reaching up the rig (highest part at z " + std::to_string(hi) + " m)");
 }
 
+/** @brief Object > Parent > Bone: a prop beside a character ends up riding the bone, without
+ *         moving on screen, and follows when the bone is posed. */
+COOPA_TEST(parent_to_bone_keeps_the_prop_in_place_and_makes_it_follow) {
+    EditorSession session;
+    auto& engine = session.engine;
+    auto& app = session.app;
+    auto& doc = app.document();
+
+    Node mannequin = doc.make_object("mannequin");
+    mannequin["prefab"] = Node(std::string("objects/characters/mannequin"));
+    const ObjectId character = doc.add_object(mannequin);
+    const ObjectId prop = doc.add_object(doc.make_object("prop"));
+    doc.set_transform(prop, {0.6f, 0.1f, 1.0f}, {0, 0, 30.0f}, {1, 1, 1}, "place");
+    app.sync().rebuild(engine, doc);
+    tick(engine, 6);
+
+    auto world_pos = [&](ObjectId id) {
+        auto* live = app.sync().live(id);
+        return live ? glm::vec3(live->get_transform()->transform().get_world_matrix()[3]) : glm::vec3(1e9f);
+    };
+    const glm::vec3 before = world_pos(prop);
+
+    doc.select(character);
+    doc.select(prop, /*additive=*/true);
+    coopa::test::require(doc.primary() == prop, "the prop is the active object");
+    expect(app.bone_parent_rig() == character, "a prop selected with a character can be parented to its bones");
+    coopa::test::require(app.parent_to_bone(prop, character, "hand_r"), "Parent to Bone runs");
+    tick(engine, 6);
+
+    const std::optional<ObjectId> parent = doc.parent_of(prop);
+    expect(parent && *parent == character, "the prop is under the character");
+    expect(doc.find_component(prop, "BoneAttachment") >= 0, "...with a BoneAttachment");
+    expect(glm::length(world_pos(prop) - before) < 1e-3f,
+           "...and has not moved (off by " + std::to_string(glm::length(world_pos(prop) - before)) + ")");
+
+    auto* live = app.sync().live(character);
+    auto* rig = live ? live->get_component<toy::rig::Rig>() : nullptr;
+    coopa::test::require(rig != nullptr && rig->is_loaded(), "the character's rig is loaded");
+    const int arm = rig->find_bone("upper_arm_r");
+    coopa::test::require(arm >= 0, "the rig has upper_arm_r");
+    rig->pose(static_cast<std::size_t>(arm)).rotation = glm::angleAxis(glm::radians(60.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+    tick(engine, 3);
+    expect(glm::length(world_pos(prop) - before) > 0.1f, "posing the arm carries the prop with the hand");
+}
+
 } // namespace toy::editor::testing

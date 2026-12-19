@@ -45,6 +45,10 @@ COOPA_TEST(mirrored_bone_name_flips_known_sides_only) {
     expect(mirrored_bone_name("leg_left").value_or("") == "leg_right", "_left -> _right (longest match wins)");
     expect(!mirrored_bone_name("spine").has_value(), "a centre bone has no partner");
     expect(!mirrored_bone_name("l").has_value(), "a name that is ONLY the suffix is not a side");
+    expect(mirrored_bone_name("left_leg").value_or("") == "right_leg", "a leading side flips too");
+    expect(mirrored_bone_name("LEFT_leg").value_or("") == "RIGHT_leg", "...keeping its capitalisation");
+    expect(mirrored_bone_name("arm-L").value_or("") == "arm-R", "a dash separates a side as well");
+    expect(!mirrored_bone_name("_l").has_value(), "a separator and a side with no name is not a bone side");
 }
 
 /** @brief mirrored_roll is NOT simply -roll: a bone running along world Z hits
@@ -229,6 +233,82 @@ COOPA_TEST(x_mirror_map_follows_the_moved_endpoints) {
     rs::RigSelection both;
     rs::select_all(both, base);
     expect(build_rig_mirror_map(base, both, 0).empty(), "both sides selected: nothing to mirror");
+}
+
+/** @brief Auto-Name gives an off-centre bone the side it stands on and leaves the centre alone. */
+COOPA_TEST(auto_name_sides_names_bones_by_where_they_stand) {
+    RigModel m;
+    m.add_bone("spine", -1, {0, 0, 0}, {0, 0, 1});
+    m.add_bone("arm", 0, {0.2f, 0, 1}, {0.6f, 0, 1});
+    m.add_bone("leg", 0, {-0.1f, 0, 0}, {-0.1f, 0, -1});
+    m.add_bone("hand_r", 1, {0.6f, 0, 1}, {0.8f, 0, 1});
+    rs::RigSelection sel;
+    rs::validate(sel, m);
+    rs::select_all(sel, m);
+    std::vector<BoneRename> renames;
+    expect(auto_name_sides(m, sel, 0, &renames) == 2, "two unsided off-centre bones are named");
+    expect(m.find_bone("arm_r") >= 0 && m.find_bone("leg_l") >= 0, "+X takes _r and -X takes _l");
+    expect(m.find_bone("spine") >= 0, "a centre bone keeps its name");
+    expect(m.find_bone("hand_r") >= 0, "a bone that already has a side keeps it");
+    require(renames.size() == 2, "each rename is reported");
+    expect(renames[0].from == "arm" && renames[0].to == "arm_r", "...with its old and new name");
+}
+
+/** @brief Flip Names renames a lone sided bone and swaps a selected pair. */
+COOPA_TEST(flip_names_renames_a_lone_bone_and_swaps_a_pair) {
+    RigModel m;
+    m.add_bone("arm_l", -1, {-1, 0, 0}, {-2, 0, 0});
+    m.add_bone("leg_l", -1, {-1, 0, -1}, {-1, 0, -2});
+    m.add_bone("leg_r", -1, {1, 0, -1}, {1, 0, -2});
+    rs::RigSelection sel;
+    rs::validate(sel, m);
+    rs::select_all(sel, m);
+    std::vector<BoneRename> renames;
+    expect(flip_names(m, sel, &renames) == 3, "three bones end up renamed");
+    expect(m.find_bone("arm_r") == 0, "the lone bone took the opposite name");
+    expect(m.find_bone("leg_r") == 1 && m.find_bone("leg_l") == 2, "the pair traded names");
+    // Applying the reported renames in order to a list of names reaches the same result.
+    std::vector<std::string> names = {"arm_l", "leg_l", "leg_r"};
+    for (const BoneRename& r : renames) for (std::string& n : names) if (n == r.from) n = r.to;
+    expect(names[0] == "arm_r" && names[1] == "leg_r" && names[2] == "leg_l", "the rename list replays without colliding");
+}
+
+/** @brief Mirrored extrude: a centre bone forks into a named pair; a sided bone and its partner each grow one. */
+COOPA_TEST(extrude_mirrored_makes_named_mirror_pairs) {
+    RigModel m;
+    const int spine = m.add_bone("spine", -1, {0, 0, 0}, {0, 0, 1});
+    std::vector<std::string> made = extrude_mirrored(m, {spine}, 0);
+    require(made.size() == 2, "a centre bone forks into two");
+    const int r = m.find_bone("bone_r"), l = m.find_bone("bone_l");
+    require(r >= 0 && l >= 0, "...named as an _l / _r pair");
+    const RigModelBone br = m.bones[static_cast<std::size_t>(r)], bl = m.bones[static_cast<std::size_t>(l)];
+    expect(br.tail.x > 0.0f && bl.tail.x < 0.0f, "_r goes to +X and _l to -X");
+    expect_near(br.tail.x, -bl.tail.x, 1e-6f, "the tails mirror across X");
+    expect_near(br.tail.z, bl.tail.z, 1e-6f, "...at the same height");
+    expect(br.connected && bl.connected && br.parent == m.find_bone("spine"), "both are connected children of the source");
+
+    made = extrude_mirrored(m, {m.find_bone("bone_r")}, 0);
+    require(made.size() == 2, "a sided bone grows a child, and so does its partner");
+    const int cr = m.find_bone("bone_1_r"), cl = m.find_bone("bone_1_l");
+    require(cr >= 0 && cl >= 0, "the children are a named pair too");
+    expect(m.bones[static_cast<std::size_t>(cr)].parent == m.find_bone("bone_r") &&
+           m.bones[static_cast<std::size_t>(cl)].parent == m.find_bone("bone_l"), "each child hangs off its own side");
+    expect_near(m.bones[static_cast<std::size_t>(cr)].tail.x, -m.bones[static_cast<std::size_t>(cl)].tail.x, 1e-6f, "and they mirror");
+}
+
+/** @brief Symmetrize copies from whichever side is asked for. */
+COOPA_TEST(symmetrize_copies_from_the_negative_side_when_asked) {
+    RigModel m;
+    m.add_bone("spine", -1, {0, 0, 0}, {0, 0, 1});
+    m.add_bone("arm_l", 0, {-0.2f, 0, 1}, {-0.7f, 0, 1.1f});
+    rs::RigSelection sel;
+    pick(sel, m, 1);
+    expect(symmetrize(m, sel, SymmetrizeDirection::PositiveToNegative) == 0, "a -X bone is not a source for +X to -X");
+    pick(sel, m, m.find_bone("arm_l"));
+    expect(symmetrize(m, sel, SymmetrizeDirection::NegativeToPositive) == 1, "...but is for -X to +X");
+    const int r = m.find_bone("arm_r");
+    require(r >= 0, "the partner was created");
+    expect_near(m.bones[static_cast<std::size_t>(r)].tail.x, 0.7f, 1e-6f, "mirrored across X");
 }
 
 } // namespace toy::editor::testing

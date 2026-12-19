@@ -590,6 +590,9 @@ void apply_component_sections(std::map<std::string, ComponentSchema>& table) {
         sec("Body Pitch", "Orientation").toggle("body_pitch")
             .says("A quadruped's pelvis rises, drops and pitches between its front and hind legs.")
             .keys({"max_body_pitch"}).closed().done(),
+        sec("Extra Legs", "Mesh")
+            .says("For a creature with more than two legs. When any are listed, they replace Left and Right.")
+            .keys({"legs"}).closed().done(),
         sec("Blending", "Proportional").keys({"weight", "blend_speed"}).done(),
     });
 

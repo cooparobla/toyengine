@@ -78,6 +78,17 @@ public:
     /** @brief The rig root `id` belongs to: itself or its nearest ancestor with an Animator (0 if none). */
     ObjectId rig_of_(ObjectId id) const;
 
+    /**
+     * @brief Keys the IK-solved pose into the open bone clip, frame by frame.
+     *
+     * At each frame the clip is sampled onto the rig, every IK solver under the rig runs, and
+     * the bones a solver moved are recorded; those bones are then keyed at every frame as one
+     * undo step. Targets stay where they are for the whole bake.
+     *
+     * @return How many bones were keyed.
+     */
+    int bake_ik_to_clip_();
+
     /** @brief `id`'s track path from rig root `rig` ("" for the root, "Arm/Hand" below it). */
     std::string rig_path_of_(ObjectId rig, ObjectId id) const;
 

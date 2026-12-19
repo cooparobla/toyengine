@@ -355,6 +355,10 @@ void ViewportChromePanel::draw_add_menu_items_(imm::Context& ctx) {
     if (ctx.menu_item("Armature", "", nullptr, true, I::ObjectMode)) app_.create_armature();
     ctx.tooltip("Armature\nA new rig with one bone, opened in Edit Mode. Shift+A adds more bones and E extrudes "
                 "a chain from the selected tails; a mesh is bound to it with Object > Parent > Bind to Rig.");
+    if (ctx.menu_item("Character", "", nullptr, true, I::ObjectMode)) app_.create_character();
+    ctx.tooltip("Character\nA starter humanoid: a simple all-quad body with clean edge loops, already skinned to a "
+                "rig with named, mirrored bones. Reshape the body in Edit Mode and the skeleton by selecting "
+                "the character and entering Edit Mode on it.");
     ctx.menu_separator();
     if (ctx.menu_item("Reflection Probe", "", nullptr, true, I::EnvLight)) app_.create_with_component("ReflectionProbe", "Reflection Probe");
     if (ctx.menu_item("Heightmap Terrain", "", nullptr, true, I::Terrain)) app_.create_with_component("HeightmapTerrain", "Terrain");
@@ -392,6 +396,14 @@ void ViewportChromePanel::draw_object_menu_(imm::Context& ctx) {
         app_.instances_panel_->draw_instance_menu_items_(ctx, app_.doc_.primary());
         ctx.end_menu();
     }
+    {
+        const ObjectId hair_target = app_.doc_.primary();
+        const Node* hair_node = hair_target ? app_.doc_.find(hair_target) : nullptr;
+        const bool can_grow = hair_node && !app_.playing() && app_.doc_.find_component(hair_target, "Hair") < 0 &&
+                              !app_.object_mesh_key_(app_.instances_panel_->effective_(*hair_node)).empty();
+        if (ctx.menu_item("Add Hair", "", nullptr, can_grow)) app_.add_hair_to_selection();
+        ctx.tooltip("Add Hair\nGrow a groom from this mesh's faces. On a character's skinned mesh the hair follows the skin.");
+    }
     if (ctx.begin_menu("Parent", any, I::Link)) {
         if (ctx.menu_item("Object (keep transform)", "Ctrl P", nullptr, app_.doc_.selection().size() > 1)) app_.parent_selection_to_active_();
         ctx.menu_separator();
@@ -411,6 +423,22 @@ void ViewportChromePanel::draw_object_menu_(imm::Context& ctx) {
             app_.weights_panel_->bind_to_rig_(bind_skin, bind_rig, BindWeights::EmptyGroups);
         }
         ctx.tooltip("Bind to Rig with Empty Groups\nOne vertex group per bone and no weights at all, to paint by hand");
+        if (ctx.menu_item("Make Garment (Cloth)", "", nullptr, bindable && app_.rig_edit_target_of_(bind_rig) != 0, I::WeightPaint)) {
+            app_.weights_panel_->make_garment_(bind_skin, bind_rig);
+        }
+        ctx.tooltip("Make Garment (Cloth)\nBind the mesh to the character with the BODY's weights, so it follows the skin it "
+                    "covers, make it simulate as cloth, and open Cloth Paint on it.");
+        // A rigid part: the active object rides one bone, keeping its place.
+        const ObjectId bone_rig = app_.bone_parent_rig();
+        auto* bone_rig_live = bone_rig ? app_.sync_.live(bone_rig) : nullptr;
+        auto* bone_rig_comp = bone_rig_live ? bone_rig_live->get_component<toy::rig::Rig>() : nullptr;
+        if (ctx.begin_menu("Bone", bone_rig_comp && bone_rig_comp->bone_count() > 0 && !app_.playing())) {
+            for (size_t i = 0; i < bone_rig_comp->bone_count(); ++i) {
+                const std::string name = bone_rig_comp->bone_name(i);
+                if (ctx.menu_item(name)) { app_.parent_to_bone(app_.doc_.primary(), bone_rig, name); break; }
+            }
+            ctx.end_menu();
+        }
         ctx.menu_separator();
         if (ctx.menu_item("Clear Parent (keep transform)", "Alt P")) app_.clear_parent_keep_transform_();
         ctx.end_menu();
@@ -929,14 +957,16 @@ void ViewportChromePanel::draw_pose_bones_(imm::Context& ctx, const ViewProj& vp
 }
 
 void ViewportChromePanel::draw_rig_bones_(imm::Context& ctx, const ViewProj& vp, toy::rig::Rig& rig, const glm::vec4& col,
-                                          const glm::vec4& selected_col) {
+                                          const glm::vec4& selected_col, bool pose_selection, int highlight) {
     for (std::size_t i = 0; i < rig.bone_count(); ++i) {
         const glm::mat4 w = rig.world_matrix(i);
         const glm::vec3 head(w[3]);
         const glm::vec3 tail(w * glm::vec4(0.0f, rig.bone_length(i), 0.0f, 1.0f));
         const glm::vec3 X = glm::normalize(glm::vec3(w[0])), Z = glm::normalize(glm::vec3(w[2]));
-        const bool selected = std::find(app_.pose_bones_selected_.begin(), app_.pose_bones_selected_.end(),
-                                        static_cast<int>(i)) != app_.pose_bones_selected_.end();
+        const bool selected = static_cast<int>(i) == highlight ||
+                              (pose_selection &&
+                               std::find(app_.pose_bones_selected_.begin(), app_.pose_bones_selected_.end(),
+                                         static_cast<int>(i)) != app_.pose_bones_selected_.end());
         const glm::vec4& c = selected ? selected_col : col;
         glm::vec2 head_px, tail_px, q[4];
         if (!toy::editor::rig_pick::project_bone(vp, head, tail, X, Z, head_px, tail_px, q)) continue;
@@ -1129,9 +1159,9 @@ void ViewportChromePanel::draw_mode_menu_items_(imm::Context& ctx) {
                 "With the Select tool, click any other curve's line to switch to it -- which is "
                 "how a hair groom's guides are moved between. On a Hair object the mode opens on "
                 "a guide rather than on the scalp.");
-    // A rig (an Animator at or above the selection): pose its joints by hand.
+    // A rig (an Animator or a Rig at or above the selection): pose its joints by hand.
     bool pm = cur == InteractionMode::Pose;
-    const ObjectId pose_id = app_.pose_rig_ ? app_.pose_rig_ : app_.timeline_panel_->rig_of_(app_.doc_.primary());
+    const ObjectId pose_id = app_.pose_mode_target();
     if (ctx.menu_item("Pose Mode", "", &pm, !app_.asset_view_() && pose_id && !app_.playing(), I::ObjectMode)) {
         if (app_.pose_rig_) app_.exit_pose_mode_();
         else app_.enter_pose_mode_(pose_id);
@@ -1229,6 +1259,12 @@ void ViewportChromePanel::draw_overlays_popover_(imm::Context& ctx) {
     ctx.checkbox("Grid", &app_.show_grid_);
     ctx.checkbox("Origins", &app_.show_origins_);
     ctx.tooltip("Origins\nThe origin glyph on every object that has no mesh of its own -- a rig's joints, markers, group parents");
+    bool cloth_sim = app_.cloth_preview_;
+    if (ctx.checkbox("Cloth Simulation", &cloth_sim)) app_.preview_cloth_simulation(cloth_sim);
+    ctx.tooltip("Cloth Simulation\nGarments simulate in the editor outside Play, against the rig's current pose, "
+                "with the body's colliders drawn");
+    ctx.checkbox("Bones", &app_.show_bones_);
+    ctx.tooltip("Bones\nEvery rig's skeleton at its current pose, outside Pose and Edit Mode too");
     ctx.checkbox("Cameras / Lights", &app_.show_glyphs_);
     ctx.tooltip("Cameras / Lights\nCamera frustums and light symbols");
     ctx.checkbox("3D Cursor", &app_.show_cursor3d_);

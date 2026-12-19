@@ -1,5 +1,11 @@
 #include <uicoopa/ui_resources.h>
 #include "editor/app/editor_app.h"
+
+#include <limits>
+
+#include <toyengine/cloth/character_cloth.h>
+#include <toyengine/rig/ik_components.h>
+#include <toyengine/cloth/cloth_mesh_system.h>
 #include "editor/app/thumbnail_cache.h"
 #include "editor/schema/inspector.h"
 #include "editor/schema/inspector_sections.h"
@@ -362,6 +368,34 @@ void EditorApp::show_timeline() { timeline_panel_->show_timeline(); }
 
 void EditorApp::open_preferences(const std::string& category) { preferences_panel_->open_preferences(category); }
 
+bool EditorApp::add_hair_to_selection() {
+    const ObjectId id = doc_.primary();
+    const Node* obj = id ? doc_.find(id) : nullptr;
+    if (!obj || playing()) return false;
+    if (object_mesh_key_(instances_panel_->effective_(*obj)).empty()) {
+        log_error("Add Hair: select the mesh the hair grows from (a head, a scalp cap, a body)");
+        return false;
+    }
+    if (doc_.find_component(id, "Hair") >= 0) {
+        log_info("Add Hair: this object already grows hair -- shape it in the Hair component");
+        return false;
+    }
+    apply_(doc_.add_component(id, default_component("Hair")));
+    log_info("Add Hair: " + timeline_panel_->anim_name_of_(id, "the object") +
+             " grows a groom from its faces. Shape it in the Hair component; Add Guide there draws a guide curve.");
+    return true;
+}
+
+bool EditorApp::make_garment_from_selection() { return weights_panel_->make_garment_from_selection(); }
+
+void EditorApp::preview_cloth_simulation(bool on) {
+    if (on && interaction_mode() != InteractionMode::Object) set_interaction_mode(InteractionMode::Object);
+    cloth_preview_ = on;
+    queue_rebuild_();
+    log_info(on ? "Cloth Simulation: garments simulate in the editor (viewport overlays turn it off)"
+                : "Cloth Simulation: off");
+}
+
 bool EditorApp::bind_selection_to_rig(BindWeights kind) { return weights_panel_->bind_selection_to_rig(kind); }
 bool EditorApp::bind_targets(ObjectId& skin, ObjectId& rig) { return weights_panel_->bind_targets(skin, rig); }
 void EditorApp::close_world_generator() { world_generator_panel_->close_world_generator(); }
@@ -507,16 +541,23 @@ ObjectId EditorApp::create_primitive(const std::string& primitive, ObjectId pare
     std::string key = primitive;
     std::transform(key.begin(), key.end(), key.begin(), ::tolower);
     for (char& c : key) if (c == ' ') c = '_';
-    const fs::path mesh_path = project_.assets() / "meshes" / (key + ".yaml");
-    if (!coopa::yaml::document_exists(mesh_path)) {
-        try {
-            coopa::yaml::save_document(mesh_path, mesh_to_node(make_primitive(primitive)));
-            project_.refresh();
-        } catch (const std::exception& e) {
-            log_error(std::string("Could not write mesh: ") + e.what());
-        }
+    // A file of its own per object: Edit Mode edits the file, so two objects sharing one would
+    // be edited together.
+    const std::string object_name = doc_.unique_name(key, parent);
+    fs::path mesh_path = project_.assets() / "meshes" / (key + ".yaml");
+    for (int i = 1; coopa::yaml::document_exists(mesh_path); ++i) {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "_%03d", i);
+        mesh_path = project_.assets() / "meshes" / (key + buf + ".yaml");
     }
-    Node obj = doc_.make_object(doc_.unique_name(key, parent));
+    key = mesh_path.stem().string();
+    try {
+        coopa::yaml::save_document(mesh_path, mesh_to_node(make_primitive(primitive)));
+        project_.refresh();
+    } catch (const std::exception& e) {
+        log_error(std::string("Could not write mesh: ") + e.what());
+    }
+    Node obj = doc_.make_object(object_name);
     set_object_position_(obj, spawn_point_());
     Node mr = default_component("MeshRenderer");
     mr["mesh_path"] = Node(key);
@@ -528,6 +569,65 @@ ObjectId EditorApp::create_primitive(const std::string& primitive, ObjectId pare
     op.kind = LastOp::Kind::AddObjectPrimitive;
     op.object = id;
     op.prim = PrimitiveParams::defaults(primitive);
+    op.doc_revision_after = doc_.undo_revision();
+    last_op_ = op;
+    return id;
+}
+
+ObjectId EditorApp::create_character(const std::string& base_name) {
+    const std::string name = doc_.unique_name(base_name.empty() ? std::string("character") : base_name, 0);
+    auto unique_file = [&](const char* dir) {
+        fs::path p = project_.assets() / dir / (name + ".yaml");
+        for (int i = 1; coopa::yaml::document_exists(p); ++i) {
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "_%03d", i);
+            p = project_.assets() / dir / (name + buf + ".yaml");
+        }
+        return p;
+    };
+    const fs::path mesh_path = unique_file("meshes");
+    const fs::path rig_path = unique_file("rigs");
+    CharacterBase base = build_character_base();
+    base.rig.name = rig_path.stem().string();
+    try {
+        fs::create_directories(mesh_path.parent_path());
+        fs::create_directories(rig_path.parent_path());
+        coopa::yaml::save_document(mesh_path, mesh_to_node(base.mesh));
+        coopa::yaml::save_document(rig_path, base.rig.to_node());
+        project_.refresh();
+    } catch (const std::exception& e) {
+        log_error(std::string("Could not write the character: ") + e.what());
+        return 0;
+    }
+
+    exit_mesh_mode_();
+    exit_pose_mode_();
+    exit_rig_edit_mode_();
+    Node root = doc_.make_object(name);
+    set_object_position_(root, spawn_point_());
+    Node rig = Node::mapping();
+    rig["type"] = Node(std::string("Rig"));
+    rig["rig"] = Node(project_.relative(rig_path));
+    root["components"].as_seq().push_back(rig);
+    root["components"].as_seq().push_back(default_component("SkeletalAnimator"));
+    const ObjectId id = doc_.add_object(root, 0, -1, "Create Character");
+
+    Node body = doc_.make_object("body");
+    // The MeshRenderer carries the material alone; the mesh is the SkinnedMeshRenderer's.
+    Node renderer = default_component("MeshRenderer");
+    erase_key(renderer, "mesh_path");
+    body["components"].as_seq().push_back(renderer);
+    Node skin = default_component("SkinnedMeshRenderer");
+    skin["mesh_path"] = Node(mesh_path.stem().string());
+    body["components"].as_seq().push_back(skin);
+    doc_.add_object(body, id, -1, "Create Character");
+    after_structure_change_(id);
+
+    LastOp op;
+    op.kind = LastOp::Kind::AddCharacter;
+    op.object = id;
+    op.character_mesh = mesh_path;
+    op.character_rig = rig_path;
     op.doc_revision_after = doc_.undo_revision();
     last_op_ = op;
     return id;
@@ -600,6 +700,8 @@ EditorApp::UndoTarget EditorApp::undo_target_() const {
     // First: Rig Edit owns the whole viewport while it is open, and without this Ctrl+Z falls
     // through to the SCENE -- which can delete the very object being edited out from under it.
     if (rig_edit_mode_() && rig_edit_.open()) return UndoTarget::RigEdit;
+    // Pose Mode on a Rig: its own timeline of pose and key edits, for the same reason.
+    if (pose_rig_component_() && (!pose_undo_steps_.empty() || !pose_redo_steps_.empty())) return UndoTarget::Pose;
     if ((mesh_edit_view_() || paint_panel_->in_brush_mode_()) && mesh_.open()) return UndoTarget::Mesh;
     // The Timeline's clip: while the panel is under the mouse, or while recording keys.
     if (anim_clip_.open() && show_bottom_ && bottom_view_ == 1 && (timeline_hovered_ || anim_record_)) return UndoTarget::Clip;
@@ -625,6 +727,7 @@ void EditorApp::undo() {
             if (const ClipModel* m = anim_clip_.undo.undo()) { anim_clip_.model = *m; timeline_panel_->anim_save_clip_(); anim_sel_keys_.clear(); anim_sel_event_ = -1; }
             break;
         case UndoTarget::RigEdit: rig_edit_.do_undo(); rig_edit_validate_selection_(); break;
+        case UndoTarget::Pose: pose_undo_(false); break;
     }
 }
 
@@ -640,6 +743,7 @@ void EditorApp::redo() {
             if (const ClipModel* m = anim_clip_.undo.redo()) { anim_clip_.model = *m; timeline_panel_->anim_save_clip_(); anim_sel_keys_.clear(); anim_sel_event_ = -1; }
             break;
         case UndoTarget::RigEdit: rig_edit_.do_redo(); rig_edit_validate_selection_(); break;
+        case UndoTarget::Pose: pose_undo_(true); break;
     }
 }
 
@@ -1319,6 +1423,22 @@ InspectorEnv EditorApp::inspector_env_() {
             }
         }
         std::sort(out.begin(), out.end());
+        return out;
+    };
+    // BoneRef fields: the bones of the rig on the selected object or the nearest one above it.
+    env.bone_names = [this] {
+        std::vector<std::string> out;
+        for (std::optional<ObjectId> cur = doc_.primary(); cur && *cur != 0; cur = doc_.parent_of(*cur)) {
+            if (!rig_edit_target_of_(*cur)) continue;
+            if (rig_edit_object_ == *cur) {
+                for (const RigModelBone& b : rig_edit_.model.bones) out.push_back(b.name);
+            } else if (auto* live = sync_.live(*cur)) {
+                if (auto* rig = live->get_component<toy::rig::Rig>()) {
+                    for (size_t i = 0; i < rig->bone_count(); ++i) out.push_back(rig->bone_name(i));
+                }
+            }
+            break;
+        }
         return out;
     };
     // ChildRef fields (a Slider's fill, a reactor's target): the selected object's
@@ -2541,6 +2661,16 @@ void EditorApp::handle_viewport_input_(imm::Context& ctx, bool mesh_edit) {
     }
     if (bone_modal_.active()) {
         run_bone_modal_(ctx, *vp, ctrl, shift);
+        // The modal ended this frame: a confirm leaves a changed pose, a cancel the old one
+        // (which pose_push_undo_ sees as no change and drops).
+        if (!bone_modal_.active() && pose_modal_pending_) {
+            pose_modal_pending_ = false;
+            const size_t steps = pose_undo_steps_.size();
+            pose_push_undo_("Pose Bones", std::move(pose_modal_before_));
+            pose_modal_before_ = PoseSnapshot{};
+            // Auto-Key: a confirmed pose is keyed at the playhead straight away.
+            if (anim_record_ && rig_pose_clip_.open() && pose_undo_steps_.size() > steps) rig_pose_insert_keys_();
+        }
         return;
     }
     if (rig_edit_modal_.active()) {
@@ -2926,18 +3056,46 @@ void EditorApp::draw_viewport_popups_(imm::Context& ctx, bool mesh_edit) {
         if (ctx.menu_item("Set 3D Cursor Here", "Shift RMB")) cursor3d_ = surface_point_(ctx_popup_origin_(m));
         ctx.end_popup();
     }
+    // Pose Mode's menu (W): what has no key of its own.
+    if (ctx.begin_popup("vp_pose_ctx", 240)) {
+        const int active_bone = pose_bones_selected_.empty() ? -1 : pose_bones_selected_.back();
+        if (ctx.menu_item("Add IK to Bone", "", nullptr, active_bone >= 0)) add_ik_to_pose_bone(active_bone);
+        ctx.tooltip("Add IK to Bone\nMake the selected bone reach for a target: the two bones above it bend to carry it "
+                    "there, toward a pole. The target and pole are new empties under the character -- move them in "
+                    "Object Mode, or key them, to drive the limb.");
+        if (ctx.menu_item("Mirror IK to Other Side")) mirror_pose_ik();
+        ctx.tooltip("Mirror IK to Other Side\nGive every _l / _r IK chain its opposite number, with mirrored target and pole");
+        if (ctx.menu_item("Bake IK to Clip", "", nullptr, rig_pose_clip_.open())) bake_pose_ik_to_clip();
+        ctx.tooltip("Bake IK to Clip\nKey every bone IK moves, at each frame of the open clip, at the pose IK gives it");
+        ctx.menu_separator();
+        if (ctx.menu_item("Insert Keyframe", "I", nullptr, active_bone >= 0)) rig_pose_insert_keys_();
+        if (ctx.menu_item("Mirror Pose", "Ctrl M", nullptr, active_bone >= 0)) mirror_selected_bones_pose_();
+        if (ctx.menu_item("Clear Rotation", "Alt R", nullptr, active_bone >= 0)) clear_bone_transform_(1);
+        ctx.end_popup();
+    }
     // Rig Edit's armature menu (W, or RMB) -- Blender's Armature menu, minus what is already a key.
     if (ctx.begin_popup("vp_rig_ctx", 240)) {
         if (ctx.menu_item("Extrude", "E")) rig_edit_add_or_extrude_(true);
+        if (ctx.menu_item("Extrude Mirrored", "Shift E")) rig_edit_extrude_mirrored_();
+        ctx.tooltip("Extrude Mirrored\nExtrudes each selected tail and its mirror image across X as a named _l / _r pair, "
+                    "and turns X-Axis Mirror on so moving one tip moves the other.");
         if (ctx.menu_item("Duplicate", "Shift D")) rig_edit_duplicate_selected_();
         if (ctx.menu_item("Subdivide")) rig_edit_subdivide_(1);
         if (ctx.menu_item("Subdivide x3")) rig_edit_subdivide_(3);
         if (ctx.menu_item("Fill Between Joints", "F")) rig_edit_fill_();
         if (ctx.menu_item("Merge Within Chain", "Alt M")) rig_edit_merge_();
         ctx.menu_separator();
-        if (ctx.menu_item("Symmetrize")) rig_edit_symmetrize_();
-        ctx.tooltip("Symmetrize\nCopies every fully-selected _l / _r bone onto its opposite-side partner, "
-                    "mirrored across the rig's X axis -- creating the partner if it does not exist yet.");
+        if (ctx.menu_item("Symmetrize (+X to -X)")) rig_edit_symmetrize_(true);
+        ctx.tooltip("Symmetrize (+X to -X)\nCopies every fully-selected bone on the +X side onto its opposite-side partner, "
+                    "mirrored across the rig's X axis -- creating the partner if it does not exist yet. "
+                    "A bone with no _l / _r in its name is named by the side it stands on first.");
+        if (ctx.menu_item("Symmetrize (-X to +X)")) rig_edit_symmetrize_(false);
+        ctx.tooltip("Symmetrize (-X to +X)\nThe same, copying from the -X side.");
+        if (ctx.menu_item("Auto-Name Left/Right")) rig_edit_auto_name_sides_();
+        ctx.tooltip("Auto-Name Left/Right\nAdds _l (on -X) or _r (on +X) to every selected bone that stands off the centre "
+                    "and has no side in its name. Clips, IK and vertex groups follow the new name.");
+        if (ctx.menu_item("Flip Names")) rig_edit_flip_names_();
+        ctx.tooltip("Flip Names\nSwaps _l and _r in the selected bones' names; a selected pair trades names.");
         bool xm = rig_edit_x_mirror_;
         if (ctx.menu_item("X-Axis Mirror", "", &xm)) rig_edit_x_mirror_ = !rig_edit_x_mirror_;
         ctx.tooltip("X-Axis Mirror\nWhile on, moving a bone moves its _l / _r partner the mirrored way at the "
@@ -3191,20 +3349,45 @@ void EditorApp::invert_mesh_selection_() {
 
 int EditorApp::pick_bone_(glm::vec2 px) {
     toy::rig::Rig* rig = pose_rig_component_();
+    return rig ? pick_bone_of_(*rig, px) : -1;
+}
+
+int EditorApp::pick_bone_of_(toy::rig::Rig& rig, glm::vec2 px) {
     const auto vp = view_proj_();
-    if (!rig || !vp) return -1;
+    if (!vp) return -1;
     std::vector<toy::editor::rig_pick::BoneSegment> segs;
-    segs.reserve(rig->bone_count());
-    for (std::size_t i = 0; i < rig->bone_count(); ++i) {
-        const glm::mat4 w = rig->world_matrix(i);
+    segs.reserve(rig.bone_count());
+    for (std::size_t i = 0; i < rig.bone_count(); ++i) {
+        const glm::mat4 w = rig.world_matrix(i);
         toy::editor::rig_pick::BoneSegment seg;
         seg.head = glm::vec3(w[3]);
-        seg.tail = glm::vec3(w * glm::vec4(0.0f, rig->bone_length(i), 0.0f, 1.0f));
+        seg.tail = glm::vec3(w * glm::vec4(0.0f, rig.bone_length(i), 0.0f, 1.0f));
         seg.x_hint = glm::normalize(glm::vec3(w[0]));
         seg.z_hint = glm::normalize(glm::vec3(w[2]));
         segs.push_back(seg);
     }
     return toy::editor::rig_pick::pick_closest_bone(*vp, segs, px);
+}
+
+bool EditorApp::pick_weight_group_at(glm::vec2 px) {
+    if (!mesh_.open() || !edit_object_) return false;
+    toy::rig::Rig* rig = nullptr;
+    for (auto* o = sync_.live(edit_object_); o && !rig; o = o->parent()) rig = o->get_component<toy::rig::Rig>();
+    if (!rig || !rig->is_loaded()) return false;
+    const int bone = pick_bone_of_(*rig, px);
+    if (bone < 0) return false;
+    const std::string name = rig->bone_name(static_cast<std::size_t>(bone));
+    const auto& groups = mesh_.mesh.groups;
+    const auto it = std::find(groups.begin(), groups.end(), name);
+    if (it != groups.end()) {
+        active_group_ = static_cast<uint32_t>(it - groups.begin());
+    } else {
+        uint32_t added = 0;
+        mesh_.edit("Add Vertex Group", [&](EditMesh& m, MeshSelection&) { added = m.group_index(name); });
+        active_group_ = added;
+    }
+    log_info("Weight Paint: painting " + name);
+    return true;
 }
 
 void EditorApp::rig_pose_click_select_(glm::vec2 px, bool shift) {
@@ -3259,7 +3442,217 @@ void EditorApp::rig_pose_keymap_(imm::Context& ctx, const ViewProj& vp, glm::vec
     if (ctx.shortcut(Key::S, Mods::Alt)) clear_bone_transform_(2);
     if (ctx.shortcut(Key::M, Mods::Control)) mirror_selected_bones_pose_();
     if (ctx.shortcut(Key::I)) rig_pose_insert_keys_();
+    if (ctx.shortcut(Key::W)) ctx.open_popup("vp_pose_ctx", m);
 }
+
+EditorApp::PoseSnapshot EditorApp::pose_snapshot_() const {
+    PoseSnapshot s;
+    if (const toy::rig::Rig* rig = pose_rig_component_()) {
+        s.pose.reserve(rig->bone_count());
+        for (std::size_t i = 0; i < rig->bone_count(); ++i) s.pose.push_back(rig->pose(i));
+    }
+    s.has_clip = rig_pose_clip_.open();
+    if (s.has_clip) s.clip = rig_pose_clip_.model;
+    return s;
+}
+
+void EditorApp::pose_restore_(const PoseSnapshot& s) {
+    if (toy::rig::Rig* rig = pose_rig_component_()) {
+        for (std::size_t i = 0; i < s.pose.size() && i < rig->bone_count(); ++i) rig->pose(i) = s.pose[i];
+    }
+    if (s.has_clip && rig_pose_clip_.open() && !(rig_pose_clip_.model == s.clip)) {
+        rig_pose_clip_.model = s.clip;
+        ++rig_pose_clip_.revision;
+        rig_pose_clip_dirty_ = true;   // the Timeline's frame step writes the file
+    }
+}
+
+void EditorApp::pose_push_undo_(const std::string& label, PoseSnapshot before, const std::string& merge_key) {
+    PoseSnapshot after = pose_snapshot_();
+    auto same_pose = [](const PoseSnapshot& a, const PoseSnapshot& b) {
+        if (a.pose.size() != b.pose.size()) return false;
+        for (std::size_t i = 0; i < a.pose.size(); ++i) {
+            if (a.pose[i].location != b.pose[i].location || a.pose[i].rotation != b.pose[i].rotation ||
+                a.pose[i].scale != b.pose[i].scale) return false;
+        }
+        return true;
+    };
+    const bool same_clip = before.has_clip == after.has_clip && (!after.has_clip || before.clip == after.clip);
+    if (same_pose(before, after) && same_clip) return;
+    pose_redo_steps_.clear();
+    if (!merge_key.empty() && pose_undo_merging_ && !pose_undo_steps_.empty() &&
+        pose_undo_steps_.back().label == label && pose_undo_steps_.back().merge_key == merge_key) {
+        pose_undo_steps_.back().after = std::move(after);
+        return;
+    }
+    pose_undo_steps_.push_back({label, merge_key, std::move(before), std::move(after)});
+    pose_undo_merging_ = !merge_key.empty();
+}
+
+void EditorApp::pose_undo_(bool redo) {
+    std::vector<PoseUndoStep>& from = redo ? pose_redo_steps_ : pose_undo_steps_;
+    std::vector<PoseUndoStep>& to = redo ? pose_undo_steps_ : pose_redo_steps_;
+    if (from.empty()) return;
+    PoseUndoStep step = std::move(from.back());
+    from.pop_back();
+    pose_restore_(redo ? step.after : step.before);
+    pose_undo_merging_ = false;
+    log_info(std::string(redo ? "Redo: " : "Undo: ") + step.label);
+    to.push_back(std::move(step));
+}
+
+ObjectId EditorApp::add_ik_to_pose_bone(int bone) {
+    toy::rig::Rig* rig = pose_rig_component_();
+    if (!rig || playing() || bone < 0 || static_cast<std::size_t>(bone) >= rig->bone_count()) return 0;
+    if (doc_.is_inherited(pose_rig_)) {
+        log_info("Add IK: this rig comes from an object asset -- open the asset to add IK to it");
+        return 0;
+    }
+    const int mid = rig->bone_parent(static_cast<std::size_t>(bone));
+    if (mid < 0) {
+        log_info("Add IK: pick a bone with a parent -- IK bends the bones above it to carry it to a target");
+        return 0;
+    }
+    const int top = rig->bone_parent(static_cast<std::size_t>(mid));
+    const std::string end_name = rig->bone_name(static_cast<std::size_t>(bone));
+    const glm::mat4 to_rig = glm::inverse(world_of_(pose_rig_));
+    auto head_of = [&](int i) { return glm::vec3(rig->world_matrix(static_cast<std::size_t>(i))[3]); };
+    auto add_empty = [&](const std::string& base, const glm::vec3& world) {
+        Node obj = doc_.make_object(doc_.unique_name(base, pose_rig_));
+        set_object_position_(obj, glm::vec3(to_rig * glm::vec4(world, 1.0f)));
+        const std::string name = get_string(obj, "name");
+        doc_.add_object(obj, pose_rig_, -1, "Add IK");
+        return name;
+    };
+
+    const glm::vec3 end = head_of(bone);
+    Node comp = Node::mapping();
+    std::string target_name;
+    if (top >= 0) {
+        const glm::vec3 a = head_of(top), b = head_of(mid);
+        // The pole goes where the limb already bends: out from the line hip -> ankle through the
+        // knee. A straight limb has no such side, so it bends along the rig's facing instead --
+        // forward for a leg, backward for an arm, by the bone's height against the rig's middle.
+        glm::vec3 out = b - (a + end) * 0.5f;
+        const float reach = glm::length(b - a) + glm::length(end - b);
+        if (glm::length(out) < 1e-3f * std::max(reach, 1e-3f)) {
+            const glm::vec3 facing = glm::normalize(glm::vec3(world_of_(pose_rig_) * glm::vec4(0.0f, 1.0f, 0.0f, 0.0f)));
+            const glm::vec3 up = glm::normalize(glm::vec3(world_of_(pose_rig_) * glm::vec4(0.0f, 0.0f, 1.0f, 0.0f)));
+            float lowest = std::numeric_limits<float>::max(), highest = std::numeric_limits<float>::lowest();
+            for (std::size_t i = 0; i < rig->bone_count(); ++i) {
+                const float h = glm::dot(head_of(static_cast<int>(i)), up);
+                lowest = std::min(lowest, h);
+                highest = std::max(highest, h);
+            }
+            out = (glm::dot(b, up) < 0.5f * (lowest + highest)) ? facing : -facing;
+        }
+        target_name = add_empty(end_name + "_ik_target", end);
+        const std::string pole_name = add_empty(end_name + "_ik_pole", b + glm::normalize(out) * std::max(reach * 0.5f, 0.05f));
+        comp["type"] = Node(std::string("TwoBoneIK"));
+        comp["upper"] = Node(std::string(rig->bone_name(static_cast<std::size_t>(top))));
+        comp["lower"] = Node(std::string(rig->bone_name(static_cast<std::size_t>(mid))));
+        comp["end"] = Node(end_name);
+        comp["target"] = Node(target_name);
+        comp["pole"] = Node(pole_name);
+    } else {
+        target_name = add_empty(end_name + "_ik_target", end);
+        comp["type"] = Node(std::string("ChainIK"));
+        comp["root"] = Node(std::string(rig->bone_name(static_cast<std::size_t>(mid))));
+        comp["tip"] = Node(end_name);
+        comp["target"] = Node(target_name);
+    }
+    // Adding the component rebuilds the live rig object, which would drop the pose being held.
+    const PoseSnapshot held = pose_snapshot_();
+    apply_(doc_.add_component(pose_rig_, comp));
+    pose_restore_(held);
+    queue_rebuild_();
+    log_info("Add IK: " + end_name + " reaches for " + target_name + " -- leave Pose Mode and move that object to drive the limb");
+
+    ObjectId target = 0;
+    doc_.for_each_object([&](const Node& n, int) {
+        const ObjectId id = SceneDocument::id_of(n);
+        const std::optional<ObjectId> parent = doc_.parent_of(id);
+        if (parent && *parent == pose_rig_ && get_string(n, "name") == target_name) target = id;
+    });
+    return target;
+}
+
+int EditorApp::mirror_pose_ik() {
+    if (!pose_rig_ || playing() || doc_.is_inherited(pose_rig_)) return 0;
+    const Node* obj = doc_.find(pose_rig_);
+    if (!obj || !obj->contains("components")) return 0;
+    const std::vector<Node> comps(obj->at("components").as_seq().begin(), obj->at("components").as_seq().end());
+    auto flip = [](const std::string& name) { return mirrored_bone_name(name).value_or(std::string()); };
+    // The rig object's direct children by name: where targets and poles live.
+    std::map<std::string, ObjectId> children;
+    doc_.for_each_object([&](const Node& n, int) {
+        const ObjectId id = SceneDocument::id_of(n);
+        const std::optional<ObjectId> parent = doc_.parent_of(id);
+        if (parent && *parent == pose_rig_) children[get_string(n, "name")] = id;
+    });
+    // The other side's empty is named after the other side's bone: `hand_r_ik_target` becomes
+    // `hand_l_ik_target`, by swapping the bone name the source is built on.
+    auto mirrored_empty = [&](const std::string& source, const Node& solver) -> std::string {
+        if (source.empty()) return {};
+        std::string name = flip(source);
+        for (const char* key : {"end", "tip", "lower", "upper", "root"}) {
+            if (!name.empty() || !solver.contains(key)) continue;
+            const std::string bone = get_string(solver, key);
+            const std::string other = flip(bone);
+            const size_t at = bone.empty() ? std::string::npos : source.find(bone);
+            if (!other.empty() && at != std::string::npos) name = source.substr(0, at) + other + source.substr(at + bone.size());
+        }
+        if (name.empty()) name = source + "_mirror";
+        if (children.count(name)) return name;   // the other side's empty is already there
+        glm::vec3 p(0.0f), r(0.0f), s(1.0f);
+        if (const auto it = children.find(source); it != children.end()) doc_.get_transform(it->second, p, r, s);
+        p.x = -p.x;
+        Node made = doc_.make_object(doc_.unique_name(name, pose_rig_));
+        set_object_position_(made, p);
+        name = get_string(made, "name");
+        children[name] = doc_.add_object(made, pose_rig_, -1, "Mirror IK");
+        return name;
+    };
+
+    int added = 0;
+    std::vector<Node> to_add;
+    for (const Node& c : comps) {
+        const std::string type = component_type(c);
+        const bool two_bone = type == "TwoBoneIK";
+        if (!two_bone && type != "ChainIK") continue;
+        const char* tip_key = two_bone ? "end" : "tip";
+        const std::string far_tip = flip(get_string(c, tip_key));
+        if (far_tip.empty()) continue;   // a centre chain has no other side
+        bool exists = false;
+        for (const Node& o : comps) exists |= component_type(o) == type && get_string(o, tip_key) == far_tip;
+        for (const Node& o : to_add) exists |= component_type(o) == type && get_string(o, tip_key) == far_tip;
+        if (exists) continue;
+        Node m = c;
+        for (const char* key : {"upper", "lower", "end", "root", "tip"}) {
+            if (!c.contains(key)) continue;
+            const std::string flipped = flip(get_string(c, key));
+            if (!flipped.empty()) m[key] = Node(flipped);
+        }
+        const std::string target = mirrored_empty(get_string(c, "target"), c);
+        if (!target.empty()) m["target"] = Node(target);
+        const std::string pole = mirrored_empty(get_string(c, "pole"), c);
+        if (!pole.empty()) m["pole"] = Node(pole);
+        to_add.push_back(m);
+        ++added;
+    }
+    if (added == 0) {
+        log_info("Mirror IK: no sided IK without its opposite number");
+        return 0;
+    }
+    const PoseSnapshot held = pose_snapshot_();
+    for (const Node& m : to_add) apply_(doc_.add_component(pose_rig_, m));
+    pose_restore_(held);
+    queue_rebuild_();
+    log_info("Mirror IK: added " + std::to_string(added) + " solver(s) for the other side");
+    return added;
+}
+
+int EditorApp::bake_pose_ik_to_clip() { return timeline_panel_->bake_ik_to_clip_(); }
 
 void EditorApp::copy_bone_pose_() {
     toy::rig::Rig* rig = pose_rig_component_();
@@ -3273,6 +3666,7 @@ void EditorApp::copy_bone_pose_() {
 void EditorApp::paste_bone_pose_() {
     toy::rig::Rig* rig = pose_rig_component_();
     if (!rig) return;
+    PoseUndoScope undo_scope{*this, "Paste Pose", pose_snapshot_(), {}};
     const std::size_t n = toy::editor::rig_pose_edit::paste_pose(*rig, bone_pose_clipboard_);
     if (n) log_info("Pasted pose onto " + std::to_string(n) + " bone(s)");
 }
@@ -3280,6 +3674,7 @@ void EditorApp::paste_bone_pose_() {
 void EditorApp::mirror_selected_bones_pose_() {
     toy::rig::Rig* rig = pose_rig_component_();
     if (!rig) return;
+    PoseUndoScope undo_scope{*this, "Mirror Pose", pose_snapshot_(), {}};
     for (int i : pose_bones_selected_) {
         if (i < 0 || static_cast<std::size_t>(i) >= rig->bone_count()) continue;
         const std::string& name = rig->bone_name(static_cast<std::size_t>(i));
@@ -3332,6 +3727,54 @@ void EditorApp::rig_pose_open_clip_(const std::string& state) {
     }
 }
 
+std::string EditorApp::rig_pose_new_clip_() {
+    if (!pose_rig_ || playing()) return {};
+    const Node* obj = doc_.find(pose_rig_);
+    if (!obj) return {};
+    if (doc_.is_inherited(pose_rig_)) {
+        log_info("Pose Mode: this rig comes from an object asset -- open the asset to add a clip to it");
+        return {};
+    }
+    const std::vector<std::string> taken = rig_pose_states_();
+    std::string state = "clip";
+    for (int i = 1; std::find(taken.begin(), taken.end(), state) != taken.end(); ++i) state = "clip_" + std::to_string(i);
+
+    std::string folder = get_string(*obj, "name", "rig");
+    for (char& ch : folder) if (ch == ' ' || ch == '/') ch = '_';
+    fs::path clip_path = project_.assets() / "animations" / folder / (state + ".yaml");
+    for (int i = 1; coopa::yaml::document_exists(clip_path); ++i) {
+        clip_path = project_.assets() / "animations" / folder / (state + "_" + std::to_string(i) + ".yaml");
+    }
+    BoneClipModel model;
+    model.name = state;
+    try {
+        fs::create_directories(clip_path.parent_path());
+        coopa::yaml::save_document(clip_path, model.to_node());
+        project_.refresh();
+    } catch (const std::exception& e) {
+        log_error("Pose Mode: could not write " + clip_path.string() + ": " + e.what());
+        return {};
+    }
+
+    Node entry = Node::mapping();
+    entry["name"] = Node(state);
+    entry["clip"] = Node(project_.relative(clip_path));
+    const int ci = doc_.find_component(pose_rig_, "SkeletalAnimator");
+    Node comp = ci >= 0 ? obj->at("components").as_seq()[static_cast<size_t>(ci)] : default_component("SkeletalAnimator");
+    if (!comp.contains("states") || !comp.at("states").is_sequence()) comp["states"] = Node::sequence();
+    comp["states"].as_seq().push_back(entry);
+    // The component edit rebuilds the live rig object, which would drop the pose being held.
+    const PoseSnapshot held = pose_snapshot_();
+    if (ci >= 0) apply_(doc_.set_component(pose_rig_, ci, comp, "New Clip"));
+    else apply_(doc_.add_component(pose_rig_, comp));
+    pose_restore_(held);
+
+    rig_pose_open_clip_(state);
+    anim_time_ = 0.0f;
+    log_info("Pose Mode: new clip '" + state + "' (" + project_.relative(clip_path) + ")");
+    return state;
+}
+
 void EditorApp::rig_pose_insert_keys_() {
     toy::rig::Rig* rig = pose_rig_component_();
     if (!rig || pose_bones_selected_.empty()) return;
@@ -3354,12 +3797,17 @@ void EditorApp::rig_pose_insert_keys_() {
             }
         }
         if (state.empty()) {
-            log_info("Pose Mode: no SkeletalAnimator state to key into -- add one first");
-            return;
+            // Nothing to key into yet: the first key makes the clip.
+            if (rig_pose_new_clip_().empty()) return;
+            rig = pose_rig_component_();   // adding the SkeletalAnimator rebuilt the live object
+            if (!rig) return;
+        } else {
+            rig_pose_open_clip_(state);
         }
-        rig_pose_open_clip_(state);
         if (!rig_pose_clip_.open()) return;
     }
+    // Taken once the clip is open, so the step restores the clip as it was before these keys.
+    PoseUndoScope undo_scope{*this, "Insert Keys", pose_snapshot_(), {}};
     const float t = anim_time_;
     for (int i : pose_bones_selected_) {
         if (i < 0 || static_cast<std::size_t>(i) >= rig->bone_count()) continue;
@@ -3717,18 +4165,75 @@ void EditorApp::rig_edit_align_to_active_() {
     rig_edit_model_edit_("Align Bones", [&](RigModel& m) { toy::editor::rig_ops::align_to_active(m, rig_edit_sel_); });
 }
 
-void EditorApp::rig_edit_symmetrize_() {
+void EditorApp::rig_edit_symmetrize_(bool from_positive) {
+    namespace ops = toy::editor::rig_ops;
     std::vector<std::string> skipped;
+    std::vector<ops::BoneRename> renames;
     int touched = 0;
     rig_edit_model_edit_("Symmetrize", [&](RigModel& m) {
-        touched = toy::editor::rig_ops::symmetrize(m, rig_edit_sel_, toy::editor::rig_ops::SymmetrizeDirection::PositiveToNegative,
-                                                   0, &skipped);
+        // An off-centre bone with no side in its name takes the side it stands on, so it has a
+        // partner name to be mirrored onto.
+        ops::auto_name_sides(m, rig_edit_sel_, 0, &renames);
+        touched = ops::symmetrize(m, rig_edit_sel_, from_positive ? ops::SymmetrizeDirection::PositiveToNegative
+                                                                  : ops::SymmetrizeDirection::NegativeToPositive,
+                                  0, &skipped);
     });
+    for (const ops::BoneRename& r : renames) rig_edit_repoint_bone_(r.from, r.to);
+    if (!renames.empty()) log_info("Rig Edit: Symmetrize named " + std::to_string(renames.size()) + " bone(s) by side (e.g. '" + renames.front().to + "')");
     if (!skipped.empty()) {
         log_info("Rig Edit: Symmetrize skipped " + std::to_string(skipped.size()) +
-                 " bone(s) with no _l/_r side in the name (e.g. '" + skipped.front() + "')");
+                 " centre bone(s) with no side to mirror (e.g. '" + skipped.front() + "')");
     }
-    if (touched == 0 && skipped.empty()) log_info("Rig Edit: Symmetrize needs fully-selected _l/_r bones");
+    if (touched == 0 && skipped.empty()) {
+        log_info(std::string("Rig Edit: Symmetrize needs fully-selected bones on the ") + (from_positive ? "+X" : "-X") + " side");
+    }
+}
+
+void EditorApp::rig_edit_auto_name_sides_() {
+    namespace ops = toy::editor::rig_ops;
+    std::vector<ops::BoneRename> renames;
+    rig_edit_model_edit_("Auto-Name Left/Right", [&](RigModel& m) { ops::auto_name_sides(m, rig_edit_sel_, 0, &renames); });
+    for (const ops::BoneRename& r : renames) rig_edit_repoint_bone_(r.from, r.to);
+    log_info(renames.empty() ? std::string("Rig Edit: no selected off-centre bone lacks a side")
+                             : "Rig Edit: named " + std::to_string(renames.size()) + " bone(s) by side");
+}
+
+void EditorApp::rig_edit_flip_names_() {
+    namespace ops = toy::editor::rig_ops;
+    std::vector<ops::BoneRename> renames;
+    int changed = 0;
+    rig_edit_model_edit_("Flip Names", [&](RigModel& m) { changed = ops::flip_names(m, rig_edit_sel_, &renames); });
+    for (const ops::BoneRename& r : renames) rig_edit_repoint_bone_(r.from, r.to);
+    log_info(changed == 0 ? std::string("Rig Edit: Flip Names needs selected bones with a side whose opposite name is free or selected")
+                          : "Rig Edit: flipped " + std::to_string(changed) + " bone name(s)");
+}
+
+void EditorApp::rig_edit_extrude_mirrored_() {
+    namespace rs = toy::editor::rig_sel;
+    std::vector<int> from_bones;
+    for (int i : rs::selected_bones(rig_edit_sel_)) {
+        if (static_cast<size_t>(i) < rig_edit_sel_.bones.size() && rig_edit_sel_.bones[static_cast<size_t>(i)].tail) from_bones.push_back(i);
+    }
+    if (from_bones.empty() && rig_edit_active_bone_() >= 0) from_bones.push_back(rig_edit_active_bone_());
+    if (from_bones.empty()) {
+        log_info("Rig Edit: select a bone (or its tail) first -- Shift+E extrudes a mirrored pair FROM it");
+        return;
+    }
+    std::vector<std::string> created;
+    rig_edit_model_edit_("Extrude Mirrored", [&](RigModel& m) { created = toy::editor::rig_ops::extrude_mirrored(m, from_bones, 0); });
+    // The +X tips end up selected and X-Axis Mirror is on, so the grab that follows moves both.
+    rs::validate(rig_edit_sel_, rig_edit_.model);
+    rs::select_none(rig_edit_sel_);
+    for (const std::string& n : created) {
+        const int i = rig_edit_.model.find_bone(n);
+        if (i < 0) continue;
+        const RigModelBone& b = rig_edit_.model.bones[static_cast<size_t>(i)];
+        const bool paired = rig_edit_.model.find_bone(mirrored_bone_name(n).value_or(std::string())) >= 0;
+        if (paired && b.tail.x < 0.0f) continue;
+        rig_edit_sel_.bones[static_cast<size_t>(i)].tail = true;
+        rig_edit_sel_.active = i;
+    }
+    if (!created.empty()) rig_edit_x_mirror_ = true;
 }
 
 glm::vec3 EditorApp::rig_edit_cursor_rig_() const {
@@ -3761,9 +4266,44 @@ void EditorApp::rig_edit_rename_selected_(const std::string& to) {
         log_info("Rig Edit: renamed '" + from + "' to '" + to + "' (not yet saved -- nothing could reference it by path yet)");
         return;
     }
-    const int changed = project_.rename_rig_bone_everywhere(project_.relative(rig_edit_.path), from, to);
+    const int changed = rig_edit_repoint_bone_(from, to);
     log_info("Rig Edit: renamed '" + from + "' to '" + to + "'" +
              (changed > 0 ? ", updated " + std::to_string(changed) + " referring file(s)" : std::string()));
+}
+
+int EditorApp::rig_edit_repoint_bone_(const std::string& from, const std::string& to) {
+    if (rig_edit_.path.empty()) return 0;
+    std::vector<fs::path> renamed_meshes;
+    const int changed = project_.rename_rig_bone_everywhere(project_.relative(rig_edit_.path), from, to, &renamed_meshes);
+    // The open scene's skins under this rig: the file walk above only sees what is saved.
+    {
+        std::vector<fs::path> open_scene_meshes;
+        doc_.for_each_object([&](const Node& n, int) {
+            const ObjectId id = SceneDocument::id_of(n);
+            if (id != rig_edit_object_ && !doc_.is_ancestor(rig_edit_object_, id)) return;
+            if (doc_.find_component(id, "SkinnedMeshRenderer") < 0) return;
+            const std::string key = object_mesh_key_(n);
+            if (!key.empty()) open_scene_meshes.push_back(resolve_mesh_key_(key));
+        });
+        for (const fs::path& p : open_scene_meshes) {
+            if (std::find(renamed_meshes.begin(), renamed_meshes.end(), p) != renamed_meshes.end()) continue;
+            if (Project::rename_mesh_vertex_group(p, from, to)) renamed_meshes.push_back(p);
+        }
+    }
+    // A mesh document held open (or parked) would write the old group name back on its next save.
+    auto rename_group = [&](MeshDocument& d) {
+        for (std::string& g : d.mesh.groups) if (g == from) g = to;
+    };
+    for (const fs::path& p : renamed_meshes) {
+        if (mesh_.open() && mesh_.path == p) rename_group(mesh_);
+        if (auto it = parked_meshes_.find(p); it != parked_meshes_.end()) rename_group(it->second);
+    }
+    if (!renamed_meshes.empty()) {
+        mesh_cache_.clear();
+        mesh_resolve_cache_.clear();
+        engine_.assets().reload_changed();
+    }
+    return changed;
 }
 
 void EditorApp::rig_edit_reparent_selected_(int new_parent) {
@@ -3802,12 +4342,21 @@ void EditorApp::rig_edit_save_() {
         return;
     }
     ++rig_edit_.revision;
+    // The live Rig and every skin bound to it follow the file before the next frame draws.
+    engine_.assets().reload_changed();
     const int ci = doc_.find_component(rig_edit_object_, "Rig");
     if (ci < 0) {
         Node comp = Node::mapping();
         comp["type"] = Node(std::string("Rig"));
         comp["rig"] = Node(project_.relative(rig_edit_.path));
         apply_(doc_.add_component(rig_edit_object_, comp));
+    } else if (const Node* obj = doc_.find(rig_edit_object_)) {
+        // A Rig component added by hand names no file until its first save.
+        Node comp = obj->at("components").as_seq()[static_cast<size_t>(ci)];
+        if (get_string(comp, "rig").empty()) {
+            comp["rig"] = Node(project_.relative(rig_edit_.path));
+            apply_(doc_.set_component(rig_edit_object_, ci, comp, "Save Rig"));
+        }
     }
 }
 
@@ -3841,6 +4390,7 @@ void EditorApp::rig_edit_keymap_(imm::Context& ctx, const ViewProj& vp, glm::vec
     if (ctx.shortcut(Key::G)) { rig_edit_roll_modal_ = false; start_rig_edit_modal_(ModalKind::Grab, vp, m); return; }
     if (ctx.shortcut(Key::R)) { rig_edit_roll_modal_ = false; start_rig_edit_modal_(ModalKind::Rotate, vp, m); return; }
     if (ctx.shortcut(Key::S)) { rig_edit_roll_modal_ = false; start_rig_edit_modal_(ModalKind::Scale, vp, m); return; }
+    if (ctx.shortcut(Key::E, Mods::Shift)) { rig_edit_extrude_mirrored_(); return; }
     if (ctx.shortcut(Key::E)) { rig_edit_add_or_extrude_(true); return; }
     if (ctx.shortcut(Key::D, Mods::Shift)) { rig_edit_duplicate_selected_(); return; }
     if (ctx.shortcut(Key::P, Mods::Control)) { rig_edit_parent_to_active_(); return; }
@@ -3888,6 +4438,8 @@ void EditorApp::start_bone_modal_(ModalKind kind, const ViewProj& vp, glm::vec2 
     basis = glm::mat3(basis_src);
     for (int c = 0; c < 3; ++c) basis[c] = glm::normalize(basis[c]);
     begin_bone_transform_();
+    pose_modal_before_ = pose_snapshot_();
+    pose_modal_pending_ = true;
     bone_modal_.begin(kind, vp, pivot, basis, mouse, std::nullopt, "local", false);
 }
 
@@ -3934,6 +4486,7 @@ void EditorApp::apply_bone_modal_(ModalKind kind, const ModalTransform::Result& 
 void EditorApp::clear_bone_transform_(int what) {
     toy::rig::Rig* rig = pose_rig_component_();
     if (!rig) return;
+    PoseUndoScope undo_scope{*this, "Clear Pose", pose_snapshot_(), {}};
     for (int i : pose_bones_selected_) {
         if (i < 0 || static_cast<std::size_t>(i) >= rig->bone_count()) continue;
         if (what == 0) toy::editor::rig_pose_edit::clear_location(*rig, static_cast<std::size_t>(i));
@@ -3999,6 +4552,56 @@ void EditorApp::parent_selection_to_active_() {
         if (doc_.reparent(id, parent).scope != ChangeScope::None) set_world_transform_(id, w, pw, "Keep Transform");
     }
     queue_rebuild_();
+}
+
+ObjectId EditorApp::bone_parent_rig() const {
+    const ObjectId object = doc_.primary();
+    if (!object) return 0;
+    ObjectId rig = 0;
+    if (pose_rig_ && pose_rig_component_()) rig = pose_rig_;
+    if (!rig) {
+        for (ObjectId id : doc_.selection()) {
+            if (id != object && rig_edit_target_of_(id)) { rig = id; break; }
+        }
+    }
+    if (!rig) {
+        for (std::optional<ObjectId> cur = doc_.parent_of(object); cur && *cur != 0; cur = doc_.parent_of(*cur)) {
+            if (rig_edit_target_of_(*cur)) { rig = *cur; break; }
+        }
+    }
+    return rig == object ? 0 : rig;
+}
+
+bool EditorApp::parent_to_bone(ObjectId object, ObjectId rig_object, const std::string& bone) {
+    if (playing() || !object || !rig_object || object == rig_object) return false;
+    auto* rig_live = sync_.live(rig_object);
+    auto* rig = rig_live ? rig_live->get_component<toy::rig::Rig>() : nullptr;
+    const int bi = rig ? rig->find_bone(bone) : -1;
+    if (bi < 0) {
+        log_error("Parent to Bone: the rig has no bone named '" + bone + "'");
+        return false;
+    }
+    if (doc_.is_ancestor(object, rig_object)) {
+        log_error("Parent to Bone: the rig is inside that object");
+        return false;
+    }
+    // A BoneAttachment places its object at (bone anchor) * (the object's own Transform), so
+    // the Transform that keeps it where it is now is its pose measured from the bone's head.
+    const glm::mat4 world = world_of_(object);
+    const glm::mat4 anchor = rig->world_matrix(static_cast<size_t>(bi));
+    if (!doc_.is_ancestor(rig_object, object)) doc_.reparent(object, rig_object);
+    set_world_transform_(object, world, anchor, "Parent to Bone");
+    Node comp = default_component("BoneAttachment");
+    const int ci = doc_.find_component(object, "BoneAttachment");
+    if (ci >= 0) comp = doc_.find(object)->at("components").as_seq()[static_cast<size_t>(ci)];
+    comp["bone"] = Node(bone);
+    erase_key(comp, "at");   // the head, which is the default
+    erase_key(comp, "rig");  // found from the object's ancestors
+    if (ci >= 0) apply_(doc_.set_component(object, ci, comp, "Parent to Bone"));
+    else apply_(doc_.add_component(object, comp));
+    queue_rebuild_();
+    log_info("Parent to Bone: " + timeline_panel_->anim_name_of_(object, "object") + " rides " + bone);
+    return true;
 }
 
 void EditorApp::clear_parent_keep_transform_() {
@@ -4338,6 +4941,9 @@ bool EditorApp::enter_pose_mode_(ObjectId rig) {
     exit_mesh_mode_();
     pose_rig_ = rig;
     anim_rig_ = rig;
+    pose_undo_steps_.clear();
+    pose_redo_steps_.clear();
+    pose_modal_pending_ = false;
     pose_bones_selected_.clear();
     bone_drag_starts_.clear();
     bone_modal_.cancel();
@@ -4357,6 +4963,9 @@ bool EditorApp::enter_pose_mode_(ObjectId rig) {
 void EditorApp::exit_pose_mode_() {
     if (!pose_rig_) return;
     pose_rig_ = 0;
+    pose_undo_steps_.clear();
+    pose_redo_steps_.clear();
+    pose_modal_pending_ = false;
     pose_bones_selected_.clear();
     bone_drag_starts_.clear();
     bone_modal_.cancel();
@@ -4798,7 +5407,20 @@ void EditorApp::draw_viewport_overlay_body_(imm::Context& ctx, bool mesh_edit, c
         else if (instance_paint_panel_->in_instance_mode_()) instance_paint_panel_->draw_instance_overlay_(ctx, *vp);
         else if (tile_mode_panel_->in_tile_mode_()) tile_mode_panel_->draw_tile_overlay_(ctx, *vp);
         else if (in_sculpt_mode_()) sculpt_panel_->draw_sculpt_overlay_(ctx, *vp);
-        else paint_panel_->draw_paint_overlay_(ctx, *vp);
+        else {
+            // Weight Paint: the skeleton the mesh follows, with the bone whose group is being
+            // painted picked out -- the bones are what Ctrl+Shift+click chooses between.
+            if (mode_ == InteractionMode::WeightPaint && show_bones_ && edit_object_) {
+                toy::rig::Rig* rig = nullptr;
+                for (auto* o = sync_.live(edit_object_); o && !rig; o = o->parent()) rig = o->get_component<toy::rig::Rig>();
+                if (rig && rig->is_loaded()) {
+                    const int active = active_group_ < mesh_.mesh.groups.size() ? rig->find_bone(mesh_.mesh.groups[active_group_]) : -1;
+                    viewport_chrome_panel_->draw_rig_bones_(ctx, *vp, *rig, imm::with_alpha(ctx.style.text, 0.55f), ctx.style.object_active,
+                                                            /*pose_selection=*/false, active);
+                }
+            }
+            paint_panel_->draw_paint_overlay_(ctx, *vp);
+        }
     } else if (asset_view_() && !mesh_edit) {
         // Asset previews (mesh in Object Mode, material lookdev, texture): no scene overlays.
     } else if (playing() && !mesh_edit) {
@@ -4838,6 +5460,115 @@ void EditorApp::draw_viewport_overlay_body_(imm::Context& ctx, bool mesh_edit, c
         // draw_object_glyph_) -- drawn regardless of show_overlays_/show_glyphs_/show_origins_.
         if (toy::rig::Rig* pose_rig = pose_rig_component_()) {
             viewport_chrome_panel_->draw_rig_bones_(ctx, *vp, *pose_rig, accent, active_col);
+        }
+        // IK targets and poles: named markers joined to the bones they steer, so the empties
+        // that drive a limb can be found and told apart without opening the Hierarchy.
+        if (show_overlays_ && show_bones_ && !playing()) {
+            doc_.for_each_object([&](const Node& n, int) {
+                auto* live = sync_.live(SceneDocument::id_of(n));
+                if (!live || !live->active()) return;
+                for (const auto& comp : live->components()) {
+                    std::string end_bone, mid_bone, target_name, pole_name;
+                    toy::rig::Rig* rig = nullptr;
+                    if (auto* two = dynamic_cast<toy::rig::TwoBoneIK*>(comp.get())) {
+                        end_bone = two->end; mid_bone = two->lower; target_name = two->target; pole_name = two->pole; rig = two->rig();
+                    } else if (auto* chain = dynamic_cast<toy::rig::ChainIK*>(comp.get())) {
+                        end_bone = chain->tip; target_name = chain->target; rig = chain->rig();
+                    } else {
+                        continue;
+                    }
+                    if (!rig || !rig->is_loaded()) continue;
+                    auto marker = [&](const std::string& object_name, const std::string& bone, const glm::vec4& col, bool diamond) {
+                        if (object_name.empty()) return;
+                        auto* obj = live->find_descendant(object_name);
+                        const int bi = rig->find_bone(bone);
+                        if (!obj || !obj->get_transform()) return;
+                        const glm::vec3 at(obj->get_transform()->get_world_matrix()[3]);
+                        const auto p = vp->project(at);
+                        if (!p) return;
+                        if (bi >= 0) {
+                            if (const auto b = vp->project(glm::vec3(rig->world_matrix(static_cast<std::size_t>(bi))[3]))) {
+                                ctx.line(*b, *p, imm::with_alpha(col, 0.6f), 1.0f);
+                            }
+                        }
+                        if (diamond) {
+                            const float r = 6.0f;
+                            const glm::vec2 q[4] = {{p->x, p->y - r}, {p->x + r, p->y}, {p->x, p->y + r}, {p->x - r, p->y}};
+                            for (int k = 0; k < 4; ++k) ctx.line(q[k], q[(k + 1) % 4], col, 1.6f);
+                        } else {
+                            ctx.ring(*p, 5.0f, 1.4f, col);
+                        }
+                        viewport_chrome_panel_->shadow_text_(ctx, {p->x + 10.0f, p->y - 7.0f}, object_name, col);
+                    };
+                    marker(target_name, end_bone, ctx.style.object_active, true);
+                    marker(pole_name, mid_bone, imm::with_alpha(ctx.style.text, 0.8f), false);
+                }
+            });
+        }
+        // The cloth preview: garments simulate outside Play, and the colliders they are held off
+        // by are drawn, because a collider that does not match the body is the usual reason a
+        // garment sinks into it.
+        if (auto* cloth = dynamic_cast<toy::cloth::ClothMeshSystem*>(engine_.scene().find_system("ClothMesh"))) {
+            const bool running = cloth_preview_ && !playing() && interaction_mode() == InteractionMode::Object;
+            cloth->set_edit_preview(running);
+            if (running && show_overlays_) {
+                const glm::vec4 col = imm::with_alpha(et_.viewport.object_wire, 0.55f);
+                auto ring = [&](const glm::vec3& c, const glm::vec3& u, const glm::vec3& v, float r) {
+                    std::optional<glm::vec2> prev;
+                    for (int i = 0; i <= 16; ++i) {
+                        const float a = 6.2831853f * static_cast<float>(i) / 16.0f;
+                        const auto p = vp->project(c + (u * std::cos(a) + v * std::sin(a)) * r);
+                        if (prev && p) ctx.line(*prev, *p, col, 1.0f);
+                        prev = p;
+                    }
+                };
+                doc_.for_each_object([&](const Node& n, int) {
+                    auto* live = sync_.live(SceneDocument::id_of(n));
+                    auto* cc = live ? live->get_component<toy::cloth::CharacterCloth>() : nullptr;
+                    if (!cc) return;
+                    for (const auto& collider : cloth->bone_colliders(cc->state_key())) {
+                        if (!collider.shape) continue;
+                        const auto& shape = *collider.shape;
+                        const glm::vec3 centre = collider.position + collider.orientation * shape.local_center;
+                        const glm::quat rot = collider.orientation * shape.local_rotation;
+                        if (shape.type == coopa::physx::collision::ShapeType::Capsule) {
+                            glm::vec3 axis(0.0f), u(0.0f), v(0.0f);
+                            axis[shape.capsule_axis % 3] = 1.0f;
+                            u[(shape.capsule_axis + 1) % 3] = 1.0f;
+                            v[(shape.capsule_axis + 2) % 3] = 1.0f;
+                            axis = rot * axis; u = rot * u; v = rot * v;
+                            const glm::vec3 a = centre - axis * shape.capsule_half_height, b = centre + axis * shape.capsule_half_height;
+                            ring(a, u, v, shape.capsule_radius);
+                            ring(b, u, v, shape.capsule_radius);
+                            ring(a, u, axis, shape.capsule_radius);
+                            ring(b, u, axis, shape.capsule_radius);
+                            for (const glm::vec3& side : {u, -u, v, -v}) {
+                                const auto pa = vp->project(a + side * shape.capsule_radius), pb = vp->project(b + side * shape.capsule_radius);
+                                if (pa && pb) ctx.line(*pa, *pb, col, 1.0f);
+                            }
+                        } else if (shape.type == coopa::physx::collision::ShapeType::Sphere) {
+                            const glm::vec3 x = rot * glm::vec3(1, 0, 0), y = rot * glm::vec3(0, 1, 0), z = rot * glm::vec3(0, 0, 1);
+                            ring(centre, x, y, shape.radius);
+                            ring(centre, x, z, shape.radius);
+                            ring(centre, y, z, shape.radius);
+                        }
+                    }
+                });
+            }
+        }
+        // Every other rig's skeleton, at its current pose, so an armature is visible and can be
+        // told apart in Object Mode. An overlay: the Bones toggle hides it.
+        if (show_overlays_ && show_bones_ && !playing()) {
+            doc_.for_each_object([&](const Node& n, int) {
+                const ObjectId id = SceneDocument::id_of(n);
+                if (id == pose_rig_ || id == rig_edit_object_) return;
+                auto* live = sync_.live(id);
+                auto* rig = (live && live->active()) ? live->get_component<toy::rig::Rig>() : nullptr;
+                if (!rig || !rig->is_loaded()) return;
+                const glm::vec4 col = doc_.is_selected(id) ? (doc_.primary() == id ? active_col : accent)
+                                                           : imm::with_alpha(et_.viewport.object_wire, 0.6f);
+                viewport_chrome_panel_->draw_rig_bones_(ctx, *vp, *rig, col, col, /*pose_selection=*/false);
+            });
         }
         // RigEdit mode's own display: the REST skeleton being authored, straight from
         // rig_edit_.model -- same "not an overlay" convention as Pose mode's bones above.
@@ -5151,6 +5882,9 @@ std::string EditorApp::current_undo_label_(bool undo) {
         case UndoTarget::Theme: return pick(game_theme_.undo.undo_label(), game_theme_.undo.redo_label());
         case UndoTarget::Config: return pick(config_.undo.undo_label(), config_.undo.redo_label());
         case UndoTarget::NodeGraph: return pick(graph_doc_.undo.undo_label(), graph_doc_.undo.redo_label());
+        case UndoTarget::Pose:
+            return pick(pose_undo_steps_.empty() ? std::string() : pose_undo_steps_.back().label,
+                        pose_redo_steps_.empty() ? std::string() : pose_redo_steps_.back().label);
         case UndoTarget::Clip: return pick(anim_clip_.undo.undo_label(), anim_clip_.undo.redo_label());
         case UndoTarget::RigEdit: return pick(rig_edit_.undo.undo_label(), rig_edit_.undo.redo_label());
     }

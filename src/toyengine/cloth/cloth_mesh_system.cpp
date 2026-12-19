@@ -174,6 +174,90 @@ std::vector<BonePartFit> fit_drawn_parts(toy::rig::Rig& rig, float collider_scal
     return out;
 }
 
+/**
+ * @brief One capsule per bone of `rig` that a skinned BODY mesh is weighted to, fitted to the
+ *        skin that bone holds.
+ *
+ * A body drawn as one skinned mesh has nothing riding its bones for fit_drawn_parts() to
+ * measure, so the bone's share of the skin is measured instead: every vertex whose strongest
+ * influence is the bone, plus the centroid of every triangle around it (a low-poly limb's faces
+ * sit well inside its corner vertices, and a capsule sized from corners alone stands proud of
+ * the surface). The capsule runs along the bone's own +Y from the lowest to the highest sample,
+ * with the mean distance from that axis as its radius.
+ *
+ * A garment (an object carrying CharacterCloth) is not body and is skipped, as is a skin that
+ * ships its own inverse bind matrices: its vertices are not in the rig's rest space.
+ */
+std::vector<BonePartFit> fit_skinned_bodies(toy::rig::Rig& rig, float collider_scale) {
+    std::vector<BonePartFit> out;
+    if (rig.owner == nullptr || !rig.is_loaded()) return out;
+    const float scale = collider_scale > 0.0f ? collider_scale : 1.0f;
+    struct Span {
+        float lo = std::numeric_limits<float>::max();
+        float hi = std::numeric_limits<float>::lowest();
+        double radial = 0.0;
+        std::size_t count = 0;
+    };
+    std::vector<Span> spans(rig.bone_count());
+    std::vector<glm::mat4> to_bone(rig.bone_count());
+    for (std::size_t b = 0; b < rig.bone_count(); ++b) to_bone[b] = rig.inverse_bind(b);
+
+    for (toy::scene::SkinnedMeshRenderer* smr :
+         rig.owner->get_components_in_children<toy::scene::SkinnedMeshRenderer>()) {
+        if (smr->owner == nullptr || smr->rig() != &rig) continue;
+        if (smr->owner->get_component<CharacterCloth>() != nullptr) continue;
+        const auto* src = smr->source();
+        if (src == nullptr || !src->inverse_bind_matrices.empty()) continue;
+        const std::vector<int>& skin_to_rig = smr->bone_indices();
+
+        // Each vertex's strongest bone, as a rig bone index (-1: unweighted or unresolved).
+        std::vector<int> owner_bone(src->vertices.size(), -1);
+        for (std::size_t v = 0; v < src->vertices.size(); ++v) {
+            if (v >= src->joints.size() || v >= src->weights.size()) break;
+            int best = -1;
+            float best_w = 0.0f;
+            for (int c = 0; c < 4; ++c) {
+                if (src->joints[v][c] >= 0 && src->weights[v][c] > best_w) { best = src->joints[v][c]; best_w = src->weights[v][c]; }
+            }
+            if (best >= 0 && static_cast<std::size_t>(best) < skin_to_rig.size()) owner_bone[v] = skin_to_rig[static_cast<std::size_t>(best)];
+        }
+        auto sample = [&](int bone, const glm::vec3& rig_space) {
+            if (bone < 0 || static_cast<std::size_t>(bone) >= spans.size()) return;
+            const glm::vec3 p(to_bone[static_cast<std::size_t>(bone)] * glm::vec4(rig_space, 1.0f));
+            Span& s = spans[static_cast<std::size_t>(bone)];
+            s.lo = std::min(s.lo, p.y);
+            s.hi = std::max(s.hi, p.y);
+            s.radial += std::sqrt(p.x * p.x + p.z * p.z);
+            ++s.count;
+        };
+        for (std::size_t v = 0; v < src->vertices.size(); ++v) sample(owner_bone[v], src->vertices[v].position);
+        for (std::size_t t = 0; t + 2 < src->indices.size(); t += 3) {
+            const std::size_t a = src->indices[t], b = src->indices[t + 1], c = src->indices[t + 2];
+            if (a >= owner_bone.size() || b >= owner_bone.size() || c >= owner_bone.size()) continue;
+            const glm::vec3 centroid = (src->vertices[a].position + src->vertices[b].position + src->vertices[c].position) / 3.0f;
+            sample(owner_bone[a], centroid);
+            if (owner_bone[b] != owner_bone[a]) sample(owner_bone[b], centroid);
+            if (owner_bone[c] != owner_bone[a] && owner_bone[c] != owner_bone[b]) sample(owner_bone[c], centroid);
+        }
+    }
+
+    for (std::size_t b = 0; b < spans.size(); ++b) {
+        const Span& s = spans[b];
+        if (s.count < 4) continue;
+        const float radius = static_cast<float>(s.radial / static_cast<double>(s.count)) * scale;
+        if (radius <= 1e-4f) continue;
+        const float centre = 0.5f * (s.lo + s.hi);
+        const float half_height = std::max(0.0f, 0.5f * (s.hi - s.lo) - radius);
+        BonePartFit fit;
+        fit.bone = static_cast<int>(b);
+        fit.shape = (half_height > 1e-4f)
+                        ? px::collision::Shape::make_capsule(radius, half_height, /*axis=*/1, glm::vec3(0.0f, centre, 0.0f))
+                        : px::collision::Shape::make_sphere(radius, glm::vec3(0.0f, centre, 0.0f));
+        out.push_back(std::move(fit));
+    }
+    return out;
+}
+
 /** @brief How many of `rig`'s attached parts have a mesh ready to fit. Mixed into the rebuild
  *         hash so a garment built while the body was still loading refits once it arrives. */
 std::size_t ready_bone_parts(toy::rig::Rig& rig) {
@@ -185,6 +269,11 @@ std::size_t ready_bone_parts(toy::rig::Rig& rig) {
         if (ba->owner == nullptr) continue;
         auto* mr = ba->owner->get_component<MeshRenderer>();
         if (mr != nullptr && mr->is_ready()) ++ready;
+    }
+    // A skinned body counts once its source has loaded: fit_skinned_bodies() reads it.
+    for (toy::scene::SkinnedMeshRenderer* smr :
+         rig.owner->get_components_in_children<toy::scene::SkinnedMeshRenderer>()) {
+        if (smr->owner != nullptr && smr->owner->get_component<CharacterCloth>() == nullptr && smr->source() != nullptr) ++ready;
     }
     return ready;
 }
@@ -348,6 +437,13 @@ bool ClothMeshSystem::build_entry_(Entry& e, CharacterCloth& cc,
             if (fit.bone >= 0 && static_cast<std::size_t>(fit.bone) < fitted.size()) {
                 fitted[static_cast<std::size_t>(fit.bone)] = true;
             }
+            e.bone_shapes.push_back(std::move(fit.shape));
+            e.bone_index.push_back(fit.bone);
+        }
+        // Then the skin of a body drawn as one skinned mesh, for the bones no part rides.
+        for (BonePartFit& fit : fit_skinned_bodies(rig, cc.collider_scale)) {
+            if (fit.bone < 0 || static_cast<std::size_t>(fit.bone) >= fitted.size() || fitted[static_cast<std::size_t>(fit.bone)]) continue;
+            fitted[static_cast<std::size_t>(fit.bone)] = true;
             e.bone_shapes.push_back(std::move(fit.shape));
             e.bone_index.push_back(fit.bone);
         }

@@ -64,9 +64,10 @@ Click an asset to open it. One asset is open at a time.
    brushing copies of objects you made.
 8. [Materials and textures](materials-and-textures.md): making surfaces look right.
 9. [Animation](animation.md): recording movement on the Timeline.
-10. [UI designer](ui-designer.md): building menus and HUDs.
-11. [Project settings](project-settings.md): rendering, lighting and packaging the game.
-12. [Keyboard shortcuts](shortcuts.md): every shortcut in one place.
+10. [Characters](characters.md): a body, its skeleton, clothes, hair, IK and bone animation.
+11. [UI designer](ui-designer.md): building menus and HUDs.
+12. [Project settings](project-settings.md): rendering, lighting and packaging the game.
+13. [Keyboard shortcuts](shortcuts.md): every shortcut in one place.
 
 ## Your first steps
 

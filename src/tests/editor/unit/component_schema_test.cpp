@@ -29,7 +29,7 @@ COOPA_TEST(default_components_write_every_in_default_field) {
         expect(component_type(c) == type, "default " + type + " carries its type");
         for (const auto& f : schema.fields) {
             if (f.in_default && f.kind != FieldKind::AssetRef && f.kind != FieldKind::String && f.kind != FieldKind::Enum &&
-                f.kind != FieldKind::ChildRef) {
+                f.kind != FieldKind::ChildRef && f.kind != FieldKind::BoneRef) {
                 expect(c.contains(f.key), type + "." + f.key + " is written by default");
             }
         }

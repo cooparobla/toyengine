@@ -842,9 +842,7 @@ EditResult CurvePenPanel::draw_hair_guides_(imm::Context& ctx, SectionContext& s
     // What the groom is ACTUALLY following, counted the same way the hair system counts it: every
     // Curve under the named object. Reading it off the document means the inspector says the same
     // thing whether or not the scene has been rebuilt yet this frame.
-    const ObjectId group_id = group.empty() ? 0 : child_named_(app_.doc_, sc.object_id, group);
-    std::vector<ObjectId> list;
-    if (group_id != 0) collect_curves_(app_.doc_, group_id, list);
+    const std::vector<ObjectId> list = hair_guides_(sc.object_id);
 
     if (list.empty()) {
         ctx.label_dim("No guides: the groom is purely procedural.");
@@ -885,7 +883,101 @@ EditResult CurvePenPanel::draw_hair_guides_(imm::Context& ctx, SectionContext& s
     ctx.tooltip("Duplicate Guide\nCopies the active guide with its shape, so a second can be nudged off the first");
     if (ctx.button("Delete Guide", -1, on_guide)) delete_hair_guide_(target_);
     ctx.tooltip("Delete Guide\nRemoves the active guide. The groom re-grows without it");
+
+    // Whole-groom shaping, on every guide at once.
+    if (ctx.button("Mirror Guides", -1, !list.empty())) mirror_hair_guides_(sc.object_id);
+    ctx.tooltip("Mirror Guides\nAdds the mirror image of every guide across this object's X = 0 plane, so one side "
+                "of a groom is drawn and the other follows");
+    if (ctx.button("Lengthen Guides", -1, !list.empty())) scale_hair_guides_(sc.object_id, 1.1f);
+    ctx.tooltip("Lengthen Guides\nEvery guide 10% longer, measured from its root");
+    if (ctx.button("Shorten Guides", -1, !list.empty())) scale_hair_guides_(sc.object_id, 1.0f / 1.1f);
+    ctx.tooltip("Shorten Guides\nEvery guide 10% shorter, measured from its root");
     return out;
+}
+
+std::vector<ObjectId> CurvePenPanel::hair_guides_(ObjectId hair_id) {
+    std::vector<ObjectId> list;
+    const int ci = app_.doc_.find_component(hair_id, "Hair");
+    const Node* obj = app_.doc_.find(hair_id);
+    if (ci < 0 || obj == nullptr) return list;
+    const std::string group = get_string(obj->at("components").as_seq()[static_cast<size_t>(ci)], "guides");
+    if (group.empty()) return list;
+    ObjectId group_id = child_named_(app_.doc_, hair_id, group);
+    if (group_id == 0) {
+        // The hair system falls back to the first object of that name anywhere in the scene.
+        app_.doc_.for_each_object([&](const Node& n, int) {
+            if (group_id == 0 && n.contains("name") && n.at("name").is_string() && n.at("name").get_value<std::string>() == group) {
+                group_id = SceneDocument::id_of(n);
+            }
+        });
+    }
+    if (group_id != 0) collect_curves_(app_.doc_, group_id, list);
+    return list;
+}
+
+int CurvePenPanel::mirror_hair_guides_(ObjectId hair_id) {
+    int added = 0;
+    for (const ObjectId guide : hair_guides_(hair_id)) {
+        auto* live = app_.sync_.live(guide);
+        const auto* curve = live != nullptr ? live->get_component<cv::Curve>() : nullptr;
+        if (curve == nullptr || curve->data.points.empty()) continue;
+        glm::vec3 pos(0.0f), rot(0.0f), scl(1.0f);
+        app_.doc_.get_transform(guide, pos, rot, scl);
+        // A guide lying on the mirror plane is its own image.
+        float off_plane = std::abs(pos.x);
+        for (const cv::CurvePoint& p : curve->data.points) off_plane = std::max(off_plane, std::abs(pos.x + p.position.x));
+        if (off_plane < 1e-4f) continue;
+
+        cv::CurveData mirrored = curve->data;
+        for (cv::CurvePoint& p : mirrored.points) {
+            p.position.x = -p.position.x;
+            p.in_handle.x = -p.in_handle.x;
+            p.out_handle.x = -p.out_handle.x;
+            p.tilt = -p.tilt;
+        }
+        const std::vector<ObjectId> copies = app_.doc_.duplicate_objects({guide});
+        if (copies.empty()) continue;
+        const ObjectId copy = copies.front();
+        Node edited = to_node_(mirrored);
+        if (const Node* copy_obj = app_.doc_.find(copy)) {
+            if (const Node* existing = curve_node_(*copy_obj)) {
+                if (existing->contains("always_show")) edited["always_show"] = existing->at("always_show");
+                if (existing->contains("id")) edited["id"] = existing->at("id");
+            }
+        }
+        app_.instances_panel_->edit_component_(copy, edited, "Mirror Guides");
+        app_.apply_(app_.doc_.set_transform(copy, glm::vec3(-pos.x, pos.y, pos.z), rot, scl, "Mirror Guides"));
+        ++added;
+    }
+    if (added > 0) app_.queue_rebuild_();
+    app_.log_info(added > 0 ? "Mirror Guides: added " + std::to_string(added) + " guide(s)"
+                            : std::string("Mirror Guides: every guide lies on the X = 0 plane"));
+    return added;
+}
+
+int CurvePenPanel::scale_hair_guides_(ObjectId hair_id, float factor) {
+    int changed = 0;
+    for (const ObjectId guide : hair_guides_(hair_id)) {
+        auto* live = app_.sync_.live(guide);
+        const auto* curve = live != nullptr ? live->get_component<cv::Curve>() : nullptr;
+        const Node* obj = app_.doc_.find(guide);
+        if (curve == nullptr || obj == nullptr || curve->data.points.size() < 2) continue;
+        cv::CurveData scaled = curve->data;
+        const glm::vec3 root = scaled.points.front().position;
+        for (cv::CurvePoint& p : scaled.points) {
+            p.position = root + (p.position - root) * factor;
+            p.in_handle = root + (p.in_handle - root) * factor;
+            p.out_handle = root + (p.out_handle - root) * factor;
+        }
+        Node edited = to_node_(scaled);
+        if (const Node* existing = curve_node_(*obj)) {
+            if (existing->contains("always_show")) edited["always_show"] = existing->at("always_show");
+            if (existing->contains("id")) edited["id"] = existing->at("id");
+        }
+        app_.instances_panel_->edit_component_(guide, edited, factor > 1.0f ? "Lengthen Guides" : "Shorten Guides");
+        ++changed;
+    }
+    return changed;
 }
 
 ObjectId CurvePenPanel::duplicate_hair_guide_(ObjectId guide) {

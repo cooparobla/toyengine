@@ -444,6 +444,7 @@ See [`src/hub/README.md`](../src/hub/README.md).
 | the project list, hub settings, `~/.toyengine/` | `src/hub/hub_core.h` |
 | **what a project operation actually does** | `tools/toyhub` — the shell script the hub drives. The hub must never duplicate project logic. |
 | what `toyhub new` creates | `templates/project/` |
+| the project COMMAND LINE (`toy` / `toyproject`: `adopt`, `sync`, `doctor`, `worktrees`) | `python/src/toyproject/cli/`, and section 8 — it delegates every engine operation to `tools/toyhub` rather than restating one |
 
 ```bash
 cmake --build build --target toyengine_hub -j4
@@ -460,25 +461,42 @@ Useful env vars: `FIXED_DT` (0 makes captures byte-identical), `NO_INPUT=1`,
 `CAPTURE_FRAMES` / `CAPTURE_RING`, `PROFILE`, `TOY_VALIDATION=0` (the Vulkan validation layer
 badly skews CPU profiles in dev builds).
 
-## 8. The Python asset API (`python/`)
+## 8. The project CLI and asset API (`python/`)
 
-[`python/`](../python/README.md) is a uv project shipping `toyproject`, a library that **writes**
-a project's assets -- the YAML and PNG the engine loads. A project is self-contained in its
-`assets/` tree apart from its own C++, so this can author a game's whole content with nothing
-compiled. It does **not** talk to the engine: no bindings, no embedded interpreter, and nothing
-under `src/` imports it.
+[`python/`](../python/README.md) is a uv project shipping two things under one name: the
+**command line** that sets up and manages projects (`toy`, and `toyproject` for the same
+command), and the **library** that writes a project's assets -- the YAML and PNG the engine
+loads. A project is self-contained in its `assets/` tree apart from its own C++, so the library
+can author a game's whole content with nothing compiled. Neither half talks to the engine: no
+bindings, no embedded interpreter, and nothing under `src/` imports it.
 
 ```bash
 cd python && uv sync                       # once; creates python/.venv
-uv run pytest                              # 120 tests, ~0.1 s -- no C++ build involved
+uv run pytest                              # ~250 tests, ~0.2 s -- no C++ build involved
 uv run --project python tools/gen_prototype_grid.py    # a generator, from the engine root
+uv run --project python toy doctor habitat             # the CLI, from the engine root
 ```
 
 From a game project, `bin/toypy` and `bin/toyproject` reach it through `.libs/toyengine/python`,
 so every project on the machine shares the one environment.
 
+**The CLI delegates; it never restates.** Creating a project and moving its engine between the
+three modes (`linked`, `worktree`, `own`) is `tools/toyhub`'s, which the GUI hub drives too, so
+`toy new`, `copy`, `link`, `worktree`, `own`, `upgrade` and the run/build commands all shell out
+to it. The CLI's own commands are the ones nothing else does: `toy sync` (a project's
+scripts came from `templates/project/` at creation and `toyhub new` / `add` never overwrite an
+existing file, so they go stale silently), `toy doctor`, `toy worktrees` and `toy projects`
+(also `list`). `toy adopt <dir>` composes them into "make this folder a current project",
+re-runnably, and `toy update [dir... | --all]` into "bring it current": `toyhub upgrade` moves
+each engine forward as its mode allows, then the scripts are synced and the doctor run. An engine worktree can be
+based on any ref -- `toy new mygame --worktree --base planetoy` branches a project's engine off
+planetoy's engine work; a base only on the remote is fetched and taken as `origin/<base>`.
+
 | Change | Where |
 |---|---|
+| **a new CLI command** | `python/src/toyproject/cli/manage.py` (projects) or `cli/assets.py` (assets). If `tools/toyhub` already does the work, add it to `PASSTHROUGH` (name -> its `--help` line) instead of writing it again |
+| **which project files a `sync` owns** | `POLICY` in `python/src/toyproject/template.py` -- `MANAGED` (the engine refreshes it) vs `SEED` (written once, the project's after that). `tests/test_cli.py` fails if a new `templates/project/` file has no entry |
+| **a new project check** | `python/src/toyproject/doctor.py` -- one function per question, each naming the command that closes it |
 | **a new asset kind, or a typed builder for one** | `python/src/toyproject/assets/`, and `ASSET_DIRS` in `project.py` for its directory and suffix |
 | **the YAML spelling of anything** | `python/src/toyproject/yamlwrite.py` -- but read its docstring first: the layout and the number formats match the committed assets deliberately, and changing one rewrites every regenerated asset |
 | **a `tools/` generator** | port it onto the API while you are there (`gen_water_grid_mesh.py` and `gen_prototype_grid.py` are the worked examples); `tools/mesh_yaml.py` stays standalone for the nine that still import it under a bare `python3` |

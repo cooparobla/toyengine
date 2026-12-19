@@ -1,5 +1,6 @@
 #include "editor/app/ui/tool_strip.h"
 #include "editor/app/ui/paint.h"
+#include "editor/app/ui/weights.h"
 #include "editor/app/ui/viewport_chrome.h"
 #include "editor/app/ui/sculpt.h"
 #include "editor/app/ui/tile_mode.h"
@@ -172,6 +173,19 @@ void PaintPanel::paint_frame_() {
         app_.paint_pos_ = app_.mesh_.position_revision;
         app_.paint_shown_ = show;
     }
+    // A skinned object's renderer hands its MeshRenderer the deforming mesh when its source
+    // finishes loading, which can be after this mode took the renderer over -- and that mesh,
+    // drawn with the paint shader, is plain black. Checked a few times a second, the preview
+    // takes the renderer back.
+    if (app_.paint_preview_.mesh() && app_.engine_.frame_count() % 10 == 0) {
+        for (auto& [id, mr] : edited_mesh_renderers_()) {
+            const auto current = mr->get_mesh();
+            if (!current.is_loaded() || &*current.get() != app_.paint_preview_.mesh().get()) {
+                assign_paint_preview_();
+                break;
+            }
+        }
+    }
 }
 
 float PaintPanel::brush_local_radius_(const ViewProj& vp, const glm::vec3& local_hit, float radius_px) {
@@ -208,6 +222,16 @@ void PaintPanel::paint_dab_at_(const ViewProj& vp, glm::vec2 px, std::vector<uin
     const bool weights = app_.mode_ == InteractionMode::WeightPaint;
     const bool cloth = app_.mode_ == InteractionMode::ClothPaint;
     const uint32_t group = weights ? paint_group_(app_.mesh_.mesh) : 0u;
+    // The mirrored half of a symmetric stroke paints the opposite side's group, so one stroke
+    // on the left arm weights the right arm to ITS bones. A centre group mirrors onto itself.
+    uint32_t mirror_group = group;
+    if (weights && group < app_.mesh_.mesh.groups.size()) {
+        const std::string flipped = flipped_group_name(app_.mesh_.mesh.groups[group]);
+        if (!flipped.empty()) mirror_group = app_.mesh_.mesh.group_index(flipped);
+        for (uint32_t g = 0; g < app_.mesh_.mesh.groups.size(); ++g) {
+            if (app_.locked_groups_.count(app_.mesh_.mesh.groups[g])) s.locked_groups.push_back(g);
+        }
+    }
     const ClothChannel channel = static_cast<ClothChannel>(app_.active_cloth_channel_ & 3);
     const float cloth_value = app_.cloth_paint_value_[app_.active_cloth_channel_ & 3];
     for_each_symmetric(sd, mirror_images(s.symmetry, app_.mesh_world_()), [&](const SculptDab& md) {
@@ -215,7 +239,11 @@ void PaintPanel::paint_dab_at_(const ViewProj& vp, glm::vec2 px, std::vector<uin
         pd.center = md.center;
         pd.view_dir = md.view_dir;
         if (cloth) cloth_paint_dab(app_.mesh_.mesh, app_.sculpt_cache_, app_.sculpt_grid_, s, channel, cloth_value, pd, changed);
-        else if (weights) weight_paint_dab(app_.mesh_.mesh, app_.sculpt_cache_, app_.sculpt_grid_, s, group, pd, changed);
+        else if (weights) {
+            // An image on the far side of the mesh's X = 0 plane is the mirrored one.
+            const bool across_x = md.center.x * sd.center.x < 0.0f;
+            weight_paint_dab(app_.mesh_.mesh, app_.sculpt_cache_, app_.sculpt_grid_, s, across_x ? mirror_group : group, pd, changed);
+        }
         else vertex_paint_dab(app_.mesh_.mesh, app_.sculpt_cache_, app_.sculpt_grid_, s, pd, changed);
     });
 }
@@ -331,7 +359,12 @@ void PaintPanel::handle_paint_input_(imm::Context& ctx, const ViewProj& vp, bool
         if (in.mouse_delta != glm::vec2(0.0f)) continue_paint_stroke_(vp, m);
         return;
     }
-    if (hovered && in.pressed[0] && !has(in.mods, Mods::Alt)) begin_paint_stroke_(vp, m, shift, ctrl);
+    // Ctrl+Shift+click on a bone picks the group strokes paint into, instead of starting one.
+    if (hovered && in.pressed[0] && shift && ctrl && app_.mode_ == InteractionMode::WeightPaint) {
+        app_.pick_weight_group_at(m);
+    } else if (hovered && in.pressed[0] && !has(in.mods, Mods::Alt)) {
+        begin_paint_stroke_(vp, m, shift, ctrl);
+    }
     if (!hovered || ctx.wants_keyboard() || ctx.any_popup_open()) return;
     app_.viewport_keymap_(ctx, vp, false, false);   // views, shading, sidebar... (no object edits)
     if (ctx.shortcut(Key::F)) app_.paint_resize_ = {true, false, m - glm::vec2(s.radius_px, 0.0f), s.radius_px};
@@ -426,40 +459,73 @@ void PaintPanel::draw_paint_menu_(imm::Context& ctx) {
         if (ctx.menu_item("Set Value", "Shift K", nullptr, true, I::WeightPaint)) paint_fill_all_();
         ctx.tooltip("Set Value\nThe brush value on every vertex of the active channel");
         if (ctx.menu_item("Smooth", "", nullptr, any)) {
-            app_.mesh_.edit("Smooth Cloth Channel", [this, ch](EditMesh& m, MeshSelection&) {
-                smooth_cloth_channel(m, app_.sculpt_cache_, ch, 0.5f, 1);
+            const float factor = app_.cloth_smooth_strength_;
+            const int iterations = app_.cloth_smooth_iterations_;
+            app_.mesh_.edit("Smooth Cloth Channel", [this, ch, factor, iterations](EditMesh& m, MeshSelection&) {
+                smooth_cloth_channel(m, app_.sculpt_cache_, ch, factor, iterations);
             });
         }
-        ctx.tooltip("Smooth\nBlur the active channel toward each vertex's neighbours");
+        ctx.tooltip("Smooth\nBlur the active channel toward each vertex's neighbours, by the Smooth strength and "
+                    "passes set in the Cloth Paint panel");
         if (ctx.begin_menu("Gradient", true)) {
-            // The garment shortcut: pinned at the top of the mesh, free at the bottom (or the
-            // reverse) along the mesh's local Z -- repaint details with the brush after.
+            // From the brush value at one end of the mesh to the Gradient Low value at the other,
+            // along a local axis -- "pinned at the waistband, free at the hem" in one step.
+            // Repaint details with the brush after.
             glm::vec3 lo, hi;
             app_.mesh_.mesh.bounds(lo, hi);
-            if (ctx.menu_item("Top Pinned, Hem Free")) {
-                const float v = app_.cloth_paint_value_[app_.active_cloth_channel_ & 3];
-                app_.mesh_.edit("Cloth Gradient", [ch, lo, hi, v](EditMesh& m, MeshSelection&) {
-                    gradient_cloth_channel(m, ch, glm::vec3(0, 0, hi.z), glm::vec3(0, 0, lo.z), 0.0f, v);
+            const float high = app_.cloth_paint_value_[app_.active_cloth_channel_ & 3];
+            const float low = app_.cloth_gradient_low_;
+            auto gradient = [&](const char* label, const glm::vec3& from, const glm::vec3& to) {
+                if (!ctx.menu_item(label)) return;
+                app_.mesh_.edit("Cloth Gradient", [ch, from, to, low, high](EditMesh& m, MeshSelection&) {
+                    gradient_cloth_channel(m, ch, from, to, low, high);
                 });
-            }
-            if (ctx.menu_item("Hem Pinned, Top Free")) {
-                const float v = app_.cloth_paint_value_[app_.active_cloth_channel_ & 3];
-                app_.mesh_.edit("Cloth Gradient", [ch, lo, hi, v](EditMesh& m, MeshSelection&) {
-                    gradient_cloth_channel(m, ch, glm::vec3(0, 0, lo.z), glm::vec3(0, 0, hi.z), 0.0f, v);
-                });
-            }
+            };
+            gradient("Top Pinned, Hem Free", glm::vec3(0, 0, hi.z), glm::vec3(0, 0, lo.z));
+            gradient("Hem Pinned, Top Free", glm::vec3(0, 0, lo.z), glm::vec3(0, 0, hi.z));
+            ctx.menu_separator();
+            gradient("Along +X", glm::vec3(lo.x, 0, 0), glm::vec3(hi.x, 0, 0));
+            gradient("Along -X", glm::vec3(hi.x, 0, 0), glm::vec3(lo.x, 0, 0));
+            gradient("Along +Y (back to front)", glm::vec3(0, lo.y, 0), glm::vec3(0, hi.y, 0));
+            gradient("Along -Y (front to back)", glm::vec3(0, hi.y, 0), glm::vec3(0, lo.y, 0));
+            gradient("Centre Out (X)", glm::vec3(0, 0, 0), glm::vec3(std::max(std::abs(lo.x), std::abs(hi.x)), 0, 0));
             ctx.end_menu();
         }
+        ctx.tooltip("Gradient\nThe Gradient Low value where the gradient starts, rising to the brush value where it ends");
         if (ctx.begin_menu("Mirror", any)) {
             static const char* kAxes[] = {"X", "Y", "Z"};
             for (int a = 0; a < 3; ++a) {
                 if (ctx.menu_item(kAxes[a])) {
+                    size_t unmatched = 0;
+                    const float tolerance = app_.cloth_mirror_tolerance_;
                     app_.mesh_.edit(std::string("Mirror Cloth Channel ") + kAxes[a],
-                                    [ch, a](EditMesh& m, MeshSelection&) { mirror_cloth_channel(m, ch, a); });
+                                    [ch, a, tolerance, &unmatched](EditMesh& m, MeshSelection&) {
+                                        unmatched = mirror_cloth_channel_nearest(m, ch, a, tolerance);
+                                    });
+                    if (unmatched > 0) {
+                        app_.log_info("Mirror Cloth Channel: " + std::to_string(unmatched) + " vertices have no mirror image within " +
+                                      std::to_string(tolerance) + " m and kept their own value");
+                    }
                 }
             }
             ctx.end_menu();
         }
+        if (ctx.begin_menu("Copy From", any)) {
+            for (int c = 0; c < 4; ++c) {
+                const ClothChannel from = static_cast<ClothChannel>(c);
+                if (from == ch) continue;
+                if (ctx.menu_item(cloth_channel_name(from))) {
+                    app_.mesh_.edit("Copy Cloth Channel", [from, ch](EditMesh& m, MeshSelection&) { copy_cloth_channel(m, from, ch); });
+                }
+            }
+            ctx.end_menu();
+        }
+        ctx.tooltip("Copy From\nReplace the active channel with another channel's values");
+        ctx.menu_separator();
+        if (ctx.menu_item("Preview Simulation", "", nullptr, !app_.playing())) app_.preview_cloth_simulation(true);
+        ctx.tooltip("Preview Simulation\nSave the paint, leave Cloth Paint and simulate the garment in the editor, with no "
+                    "Play: scrub or play the Timeline to move the body under it. The body's colliders are drawn while it "
+                    "runs. Re-enter Cloth Paint (or turn Cloth Simulation off in the viewport overlays) to stop.");
         ctx.menu_separator();
         if (ctx.menu_item("Remove Cloth Paint", "", nullptr, any, I::Trash)) {
             app_.mesh_.edit("Remove Cloth Paint", [](EditMesh& m, MeshSelection&) { clear_cloth_channels(m); });
@@ -483,6 +549,11 @@ void PaintPanel::draw_paint_menu_(imm::Context& ctx) {
     const bool group = app_.active_group_ < app_.mesh_.mesh.groups.size();
     if (ctx.menu_item("Set Weight", "Shift K", nullptr, true, I::WeightPaint)) paint_fill_all_();
     ctx.menu_separator();
+    if (ctx.menu_item("Transfer from Body", "", nullptr, app_.edit_object_ != 0, I::WeightPaint)) {
+        app_.weights_panel_->transfer_weights_onto_open_mesh_();
+    }
+    ctx.tooltip("Transfer from Body\nReplace this mesh's weights with the weights of the nearest point on the body mesh\n"
+                "skinned to the same rig, so a garment follows the skin it covers");
     if (ctx.menu_item("Automatic Weights from Rig", "", nullptr, app_.edit_object_ != 0, I::WeightPaint)) {
         app_.weights_panel_->regenerate_weights_from_rig_(BindWeights::Automatic);
     }
@@ -541,8 +612,16 @@ void PaintPanel::draw_vertex_groups_panel_(imm::Context& ctx) {
     EditMesh& m = app_.mesh_.mesh;
     if (m.groups.empty()) ctx.label_dim("No vertex groups.");
     for (uint32_t g = 0; g < m.groups.size(); ++g) {
-        if (ctx.selectable(m.groups[g] + "##vg" + std::to_string(g), g == app_.active_group_, 0.0f, I::WeightPaint)) app_.active_group_ = g;
+        const bool locked = app_.locked_groups_.count(m.groups[g]) != 0;
+        if (ctx.selectable((locked ? "[locked] " : "") + m.groups[g] + "##vg" + std::to_string(g), g == app_.active_group_, 0.0f, I::WeightPaint)) app_.active_group_ = g;
     }
+    if (app_.active_group_ < m.groups.size()) {
+        bool locked = app_.locked_groups_.count(m.groups[app_.active_group_]) != 0;
+        if (ctx.checkbox("Lock", &locked)) app_.set_group_locked(m.groups[app_.active_group_], locked);
+        ctx.tooltip("Lock\nNo stroke changes a locked group: it cannot be painted, and Auto Normalize leaves its "
+                    "weights alone when it makes room for the group being painted.");
+    }
+    ctx.label_dim("Ctrl+Shift+click a bone to paint its group.");
     if (ctx.button("Add", -1, true, I::Plus)) {
         std::string name = "Group";
         for (int i = 1; std::find(m.groups.begin(), m.groups.end(), name) != m.groups.end(); ++i) name = "Group." + std::to_string(i);
@@ -635,6 +714,14 @@ void PaintPanel::draw_paint_tool_panel_(imm::Context& ctx) {
             ctx.tooltip("Value\nWhat the brush lays down in this channel (metres, except Anim Drive's 0..1)");
             ctx.drag_float("Display Max", &app_.cloth_display_max_[ch], 0.005f, 0.01f, 10.0f);
             ctx.tooltip("Display Max\nThe value the heatmap shows as red -- display only, never painted");
+            ctx.slider_float("Smooth Strength", &app_.cloth_smooth_strength_, 0.0f, 1.0f, "%.2f");
+            ctx.tooltip("Smooth Strength\nHow far Cloth > Smooth moves each vertex toward its neighbours, per pass");
+            ctx.drag_int("Smooth Passes", &app_.cloth_smooth_iterations_, 0.1f, 1, 50);
+            ctx.tooltip("Smooth Passes\nHow many times Cloth > Smooth runs");
+            ctx.drag_float("Gradient Low", &app_.cloth_gradient_low_, limit > 1.5f ? 0.005f : 0.002f, 0.0f, limit);
+            ctx.tooltip("Gradient Low\nThe value where a Cloth > Gradient starts; it rises to Value at the far end");
+            ctx.drag_float("Mirror Tolerance", &app_.cloth_mirror_tolerance_, 0.0005f, 0.0f, 1.0f, "%.4f");
+            ctx.tooltip("Mirror Tolerance\nHow far (m) from the exact mirror position Cloth > Mirror looks for a partner vertex");
         }
     } else if (weights) {
         draw_vertex_groups_panel_(ctx);

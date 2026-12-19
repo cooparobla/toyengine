@@ -150,6 +150,9 @@ private:
      */
     void rerun_object_primitive_();
 
+    /** @brief Adjust Last Operation for Add > Character: rewrites the body mesh and rig in place. */
+    void rerun_character_();
+
     /** @brief Bottom-left panel: the last operation's parameters (Blender's F9 / redo panel). */
     void draw_last_op_panel_(imm::Context& ctx, const imm::Box& view);
 

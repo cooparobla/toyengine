@@ -78,6 +78,17 @@ FieldDesc f_strings(std::string k, std::vector<std::string> def, bool in_default
     return f;
 }
 
+FieldDesc f_bones(std::string k, std::vector<std::string> slots, std::vector<std::string> def, bool in_default) {
+    FieldDesc f; f.key = std::move(k); f.kind = FieldKind::BoneList; f.in_default = in_default;
+    f.options = std::move(slots);
+    f.def_node = Node::sequence();
+    for (auto& d : def) f.def_node.as_seq().push_back(Node(d));
+    return f;
+}
+
+FieldDesc f_bone(std::string k, std::string def, bool in_default) {
+    FieldDesc f; f.key = std::move(k); f.kind = FieldKind::BoneRef; f.default_string = std::move(def); f.in_default = in_default; return f;
+}
 FieldDesc f_child(std::string k, std::string def, bool in_default) {
     FieldDesc f; f.key = std::move(k); f.kind = FieldKind::ChildRef; f.default_string = std::move(def); f.in_default = in_default; return f;
 }
@@ -142,6 +153,7 @@ Node field_default_node(const FieldDesc& f) {
             n["left"] = make_float(f.def.x); n["right"] = make_float(f.def.y); n["top"] = make_float(f.def.z); n["bottom"] = make_float(f.def.w);
             return n;
         }
+        case FieldKind::BoneList:
         case FieldKind::StringList:
         case FieldKind::ItemList:
         case FieldKind::Curve:
@@ -151,6 +163,7 @@ Node field_default_node(const FieldDesc& f) {
         case FieldKind::AssetRef:
         case FieldKind::Texture:
         case FieldKind::ChildRef: return Node(f.default_string);
+        case FieldKind::BoneRef: return Node(f.default_string);
         case FieldKind::Material: {
             Node m = Node::mapping();
             m["albedo"] = make_color(glm::vec3(0.8f));
@@ -622,7 +635,7 @@ std::map<std::string, ComponentSchema>& schema_table_() {
             with_tip(f_bool("input_toggle", false), "R goes limp / recovers"),
             with_tip(f_vec3("toggle_impulse", glm::vec3(0.0f), 1.0f), "Impulse (N s) applied when R goes limp"),
             with_tip(collapsed_items(with_item_noun(f_items("bones", {
-                f_string("bone", "pelvis"),
+                f_bone("bone", "pelvis"),
                 f_enum("shape", {"capsule", "box", "sphere"}),
                 f_float("radius", 0.08f, 0.005f, 0.0f, 10.0f),
                 f_float("height", 0.3f, 0.005f, 0.0f, 10.0f),
@@ -1852,27 +1865,29 @@ std::map<std::string, ComponentSchema>& schema_table_() {
                      "Move this object by the clips' root motion (a CharacterController with "
                      "Use Root Motion takes it instead)")}});
         add({"BoneAttachment", "Animation", {
-            with_tip(f_string("bone", "", true), "Bone name in the rig this object rides"),
+            with_tip(f_bone("bone", "", true), "The bone of the rig this object rides"),
             with_tip(f_string("rig", ""), "Optional explicit Rig (a scene path); empty finds the nearest ancestor carrying one"),
             with_tip(f_enum("at", {"head", "tail"}), "Which end of the bone this object's own Transform offsets from"),
         }});
-        // IK over the animated pose (toyengine/anim/ik_components.h, toyengine/scene/foot_ik.h).
-        // Bone and target fields are paths from this object, like an animation track's object.
+        // IK over the animated pose (toyengine/rig/ik_components.h, toyengine/scene/foot_ik.h).
+        // Bone fields name bones of the rig; target and pole fields are object paths.
         add({"TwoBoneIK", "Animation", {
-            with_tip(f_string("upper", "", true), "Hip / shoulder bone path or name (a Rig's bone, if the object carries one)"),
-            with_tip(f_string("lower", "", true), "Knee / elbow bone path or name"),
-            with_tip(f_string("end", "", true), "Ankle / wrist bone path or name (its origin reaches the target)"),
-            with_tip(f_string("target", "", true), "Object to reach for"),
-            with_tip(f_string("pole", ""), "Object the knee / elbow bends toward; empty keeps the animated bend"),
+            with_tip(f_string("rig", ""), "Optional explicit Rig (a scene path); empty finds the nearest ancestor carrying one"),
+            with_tip(f_bone("upper", "", true), "Hip / shoulder bone"),
+            with_tip(f_bone("lower", "", true), "Knee / elbow bone"),
+            with_tip(f_bone("end", "", true), "Ankle / wrist bone (its head reaches the target)"),
+            with_tip(f_child("target", "", true), "Object under the rig to reach for"),
+            with_tip(f_child("pole", ""), "Object under the rig the knee / elbow bends toward; empty keeps the animated bend"),
             f_float("weight", 1.0f, 0.01f, 0.0f, 1.0f, true),
             with_tip(f_float("soft_limit", 0.02f, 0.001f, 0.0f, 0.5f), "Fraction of the reach eased near full extension"),
             with_tip(f_bool("match_target_rotation", false), "The end bone also takes the target's rotation"),
             with_tip(f_int("priority", 0, -1000, 1000), "Solve order: lower first (ties: chains, two-bone, look-at)"),
         }});
         add({"ChainIK", "Animation", {
-            with_tip(f_string("root", "", true), "First bone of the chain (it pivots in place); a path or a Rig bone name"),
-            with_tip(f_string("tip", "", true), "Last bone, under root: its origin reaches the target"),
-            with_tip(f_string("target", "", true), "Object to reach for"),
+            with_tip(f_string("rig", ""), "Optional explicit Rig (a scene path); empty finds the nearest ancestor carrying one"),
+            with_tip(f_bone("root", "", true), "First bone of the chain (it pivots in place)"),
+            with_tip(f_bone("tip", "", true), "Last bone, under root: its head reaches the target"),
+            with_tip(f_child("target", "", true), "Object under the rig to reach for"),
             f_float("weight", 1.0f, 0.01f, 0.0f, 1.0f, true),
             with_tip(f_int("iterations", 10, 1, 100), "FABRIK passes at most"),
             with_tip(f_float("tolerance", 0.001f, 0.0001f, 0.0f, 1.0f), "Close enough to stop (m)"),
@@ -1880,8 +1895,9 @@ std::map<std::string, ComponentSchema>& schema_table_() {
             with_tip(f_int("priority", 0, -1000, 1000), "Solve order: lower first (ties: chains, two-bone, look-at)"),
         }});
         add({"LookAtIK", "Animation", {
-            with_tip(f_string("bone", "", true), "Bone path or Rig bone name; empty turns this object"),
-            with_tip(f_string("target", "", true), "Object to look at"),
+            with_tip(f_string("rig", ""), "Optional explicit Rig (a scene path); empty finds the nearest ancestor carrying one"),
+            with_tip(f_bone("bone", "", true), "The bone that turns; empty is the rig's first bone"),
+            with_tip(f_child("target", "", true), "Object under the rig to look at"),
             with_tip(f_vec3("forward_axis", glm::vec3(0.0f, 1.0f, 0.0f), 0.01f), "The bone's local looking axis"),
             with_tip(f_vec3("up_axis", glm::vec3(0.0f, 0.0f, 1.0f), 0.01f), "The bone's local up, kept from rolling"),
             with_tip(f_float("max_angle", 70.0f, 0.5f, 0.0f, 180.0f, true), "Degrees from the animated facing"),
@@ -1890,11 +1906,11 @@ std::map<std::string, ComponentSchema>& schema_table_() {
             with_tip(f_int("priority", 0, -1000, 1000), "Solve order: lower first (ties: chains, two-bone, look-at)"),
         }});
         add({"FootIK", "Animation", {
-            f_string("pelvis", "pelvis", true),
-            with_tip(f_strings("left", {"pelvis/thigh_l", "pelvis/thigh_l/shin_l", "pelvis/thigh_l/shin_l/foot_l"}, true),
-                     "Left leg: thigh, shin, foot bone paths"),
-            with_tip(f_strings("right", {"pelvis/thigh_r", "pelvis/thigh_r/shin_r", "pelvis/thigh_r/shin_r/foot_r"}, true),
-                     "Right leg: thigh, shin, foot bone paths"),
+            f_bone("pelvis", "pelvis", true),
+            with_tip(f_bones("left", {"Thigh", "Shin", "Foot"}, {"thigh_l", "shin_l", "foot_l"}, true),
+                     "The left leg's three bones, hip to ankle"),
+            with_tip(f_bones("right", {"Thigh", "Shin", "Foot"}, {"thigh_r", "shin_r", "foot_r"}, true),
+                     "The right leg's three bones, hip to ankle"),
             with_tip(f_float("ray_up", 0.5f, 0.005f, 0.0f, 10.0f), "Highest step a foot rises onto (m)"),
             with_tip(f_float("ray_down", 0.5f, 0.005f, 0.0f, 10.0f), "Deepest dip a foot follows (m)"),
             f_float("max_pelvis_drop", 0.35f, 0.005f, 0.0f, 5.0f),
@@ -1904,11 +1920,19 @@ std::map<std::string, ComponentSchema>& schema_table_() {
             f_float("weight", 1.0f, 0.01f, 0.0f, 1.0f, true),
             with_tip(f_enum("mode", {"auto", "solve", "targets"}),
                      "solve: FootIK bends the legs; targets: it lifts the rig's own leg IK targets; auto picks"),
-            with_tip(f_bool("body_pitch", false), "Quadruped (with `legs`): raise/drop and pitch the pelvis bone between front and hind legs"),
+            with_tip(f_bool("body_pitch", false), "Quadruped (with Legs): raise/drop and pitch the pelvis bone between front and hind legs"),
             f_float("max_body_pitch", 20.0f, 0.5f, 0.0f, 89.0f),
+            with_tip(collapsed_items(with_item_title(with_item_noun(f_items("legs", {
+                with_tip(f_bone("thigh", ""), "The leg's upper bone"),
+                with_tip(f_bone("shin", ""), "The leg's lower bone"),
+                with_tip(f_bone("foot", ""), "The bone placed on the ground"),
+                with_tip(f_vec3("pole", glm::vec3(0.0f, 1.0f, 0.0f), 0.01f), "Which way the knee bends, in the character's own axes"),
+                with_tip(f_bool("front", false), "A front leg, for Body Pitch"),
+            }), "Leg"), "foot")), "More than two legs, or legs that are not a left and a right: when any are listed, "
+                     "these are used instead of Left and Right"),
         }});
         // A mesh deformed by a rig's bones: `bones:` (or, omitted, the mesh's vertex groups)
-        // resolved under `rig:` (default: the nearest Animator up the hierarchy).
+        // resolved under `rig:` (default: the nearest Rig up the hierarchy).
         add({"SkinnedMeshRenderer", "Rendering", {f_asset("mesh_path", "meshes", ".yaml", true, true, "", true), f_string("rig", ""),
                                                    f_bool("preserve_volume", false)}});
         // physxcoopa's grid cloth: a procedural sheet pinned to rigid bodies, drawn by the
@@ -1990,7 +2014,7 @@ std::map<std::string, ComponentSchema>& schema_table_() {
             f_int("layer", 0, 0, 31),
             f_bool("enabled", true),
             with_tip(collapsed_items(with_item_noun(f_items("bone_colliders", {
-                f_string("bone", ""),
+                f_bone("bone", ""),
                 f_enum("shape", {"capsule", "sphere", "box"}),
                 f_float("radius", 0.1f, 0.005f, 0.0f, 10.0f),
                 f_float("half_height", 0.1f, 0.005f, 0.0f, 10.0f),
@@ -2027,7 +2051,7 @@ Node default_component(const std::string& type) {
     for (const auto& f : s->fields) {
         if (!f.in_default) continue;
         const bool stringish = f.kind == FieldKind::Enum || f.kind == FieldKind::String || f.kind == FieldKind::AssetRef ||
-                               f.kind == FieldKind::ChildRef;
+                               f.kind == FieldKind::ChildRef || f.kind == FieldKind::BoneRef;
         if (stringish && f.default_string.empty()) continue;
         c[f.key] = field_default_node(f);
     }

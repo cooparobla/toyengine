@@ -42,9 +42,16 @@ from a bone's LENGTH is a guess about a body it has never seen, and on the demo 
 wrong by 3-8 cm on the hands, the chest and the pelvis -- cloth held off a body nobody is looking
 at while the drawn one hung through the fabric, with every penetration test passing. So each
 object riding the rig on a `BoneAttachment` has a capsule fitted around its own mesh instead,
-exact for the elliptical-section parts a character is built from. `auto_bone_capsule()`'s
-bone-length rule remains the fallback for a bone nothing is drawn on -- a skinned body mesh, or a
-bone that only carries other bones.
+exact for the elliptical-section parts a character is built from. A body drawn as ONE skinned
+mesh has nothing riding its bones, so each bone's share of that skin is measured instead
+(`fit_skinned_bodies()`: the vertices a bone holds most strongly, plus the centroids of the
+triangles around them) and a capsule is laid along the bone through it. `auto_bone_capsule()`'s
+bone-length rule remains the fallback for a bone neither reaches -- one that only carries other
+bones.
+
+**In the editor a garment simulates only on request.** `runs_in_edit_mode()` follows
+`set_edit_preview()`, off by default, so edit mode shows the plain skinned pose -- the mesh
+Cloth Paint paints. The editor's Preview Simulation turns it on to judge the paint without Play.
 
 Write a `bone_colliders` entry only for a part the fit cannot describe (a box-section shape, whose
 corners it leaves uncovered by up to 41% of its radius) or to drop one. An entry replaces every

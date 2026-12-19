@@ -105,7 +105,7 @@ public:
     /** @brief Pose mode's display for a toy::rig::Rig: one octahedral bone per rig bone,
      *         highlighted (`selected_col`) when its index is in `app_.pose_bones_selected_`. */
     void draw_rig_bones_(imm::Context& ctx, const ViewProj& vp, toy::rig::Rig& rig, const glm::vec4& col,
-                        const glm::vec4& selected_col);
+                        const glm::vec4& selected_col, bool pose_selection = true, int highlight = -1);
     /** @brief RigEdit mode's display: the REST skeleton straight from a RigModel (no live
      *         toy::rig::Rig needed -- RigEdit authors a rig that may not be attached to one
      *         yet). Three bone states (active / fully selected / neither) plus a handle on every

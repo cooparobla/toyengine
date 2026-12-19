@@ -172,4 +172,27 @@ COOPA_TEST(cloth_channels_round_trip_and_track_topology) {
            "add_vertex_mix blends the cloth channels onto the new vertex");
 }
 
+/** @brief Mirror by nearest partner copes with a mesh that is only nearly symmetric, and
+ *         Copy carries one channel onto another within its limit. */
+COOPA_TEST(cloth_mirror_within_a_tolerance_and_channel_copy) {
+    EditMesh m;
+    m.positions = {{-1.0f, 0, 0}, {1.004f, 0, 0}, {0, 0, 1}, {3.0f, 0, 0}};
+    m.sync_vertex_data();
+    std::vector<float>& md = cloth_channel_data(m, ClothChannel::MaxDistance);
+    md = {0.2f, 0.7f, 0.5f, 0.9f};
+    const size_t unmatched = mirror_cloth_channel_nearest(m, ClothChannel::MaxDistance, 0, 0.01f);
+    const std::vector<float>& out = cloth_channel_data(m, ClothChannel::MaxDistance);
+    coopa::test::expect_near(out[0], 0.7f, 1e-6f, "a vertex takes its near-mirror partner's value");
+    coopa::test::expect_near(out[1], 0.2f, 1e-6f, "...and the partner takes its own");
+    coopa::test::expect_near(out[2], 0.5f, 1e-6f, "a vertex on the plane mirrors onto itself");
+    coopa::test::expect_near(out[3], 0.9f, 1e-6f, "a vertex with no partner keeps its value");
+    expect(unmatched == 1, "...and is counted as unmatched");
+
+    cloth_channel_data(m, ClothChannel::MaxDistance) = {5.0f, 0.3f, 0.0f, 0.5f};
+    copy_cloth_channel(m, ClothChannel::MaxDistance, ClothChannel::AnimDrive);
+    const std::vector<float>& drive = cloth_channel_data(m, ClothChannel::AnimDrive);
+    coopa::test::expect_near(drive[0], 1.0f, 1e-6f, "a copied value is clamped to the target channel's limit");
+    coopa::test::expect_near(drive[1], 0.3f, 1e-6f, "...and otherwise carried over as it is");
+}
+
 } // namespace toy::editor::testing

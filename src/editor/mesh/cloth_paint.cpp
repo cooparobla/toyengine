@@ -172,6 +172,37 @@ void gradient_cloth_channel(EditMesh& m, ClothChannel ch, const glm::vec3& from,
     }
 }
 
+size_t mirror_cloth_channel_nearest(EditMesh& m, ClothChannel ch, int axis, float tolerance) {
+    if (axis < 0 || axis > 2) return 0;
+    std::vector<float>& data = cloth_channel_data(m, ch);
+    std::vector<float> result(data.size());
+    const float tol2 = tolerance * tolerance;
+    size_t unmatched = 0;
+    for (uint32_t v = 0; v < data.size() && v < m.positions.size(); ++v) {
+        glm::vec3 want = m.positions[v];
+        want[axis] = -want[axis];
+        float best = tol2;
+        int32_t src = -1;
+        for (uint32_t o = 0; o < data.size() && o < m.positions.size(); ++o) {
+            const glm::vec3 d = m.positions[o] - want;
+            const float d2 = glm::dot(d, d);
+            if (d2 <= best) { best = d2; src = static_cast<int32_t>(o); }
+        }
+        if (src < 0) ++unmatched;
+        result[v] = src >= 0 ? data[static_cast<uint32_t>(src)] : data[v];
+    }
+    data = std::move(result);
+    return unmatched;
+}
+
+void copy_cloth_channel(EditMesh& m, ClothChannel from, ClothChannel to) {
+    if (from == to) return;
+    const std::vector<float> source = cloth_channel_data(m, from);
+    std::vector<float>& target = cloth_channel_data(m, to);
+    const float limit = cloth_channel_limit(to);
+    for (size_t v = 0; v < target.size() && v < source.size(); ++v) target[v] = std::clamp(source[v], 0.0f, limit);
+}
+
 void clear_cloth_channels(EditMesh& m) {
     for (auto* ch : m.cloth_channels()) ch->clear();
 }
